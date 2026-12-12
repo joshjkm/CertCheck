@@ -1,0 +1,301 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CertCheck.Core.Certificates;
+using CertCheck.Core.Pfx;
+
+namespace CertCheck.App.Services;
+
+/// <summary>Preferences remembered between sessions (no secrets are stored).</summary>
+public sealed class AppSettings
+{
+    /// <summary>
+    /// Gets or sets the folder that PFX, key and CSR files are saved to, or null for <see cref="DefaultOutputFolder"/>.
+    /// </summary>
+    public string? OutputFolder { get; set; }
+    /// <summary>Gets or sets the theme: <c>System</c>, <c>Light</c> or <c>Dark</c>.</summary>
+    public string Theme { get; set; } = "System";
+    /// <summary>Gets or sets the organization (O) last entered on the Key &amp; CSR page.</summary>
+    public string? Organization { get; set; }
+    /// <summary>Gets or sets the organizational unit (OU) last entered on the Key &amp; CSR page.</summary>
+    public string? OrganizationalUnit { get; set; }
+    /// <summary>Gets or sets the city or locality (L) last entered on the Key &amp; CSR page.</summary>
+    public string? Locality { get; set; }
+    /// <summary>Gets or sets the state or province (ST) last entered on the Key &amp; CSR page.</summary>
+    public string? State { get; set; }
+    /// <summary>Gets or sets the country code (C) last entered on the Key &amp; CSR page.</summary>
+    public string? Country { get; set; }
+    /// <summary>Gets or sets the email address last entered on the Key &amp; CSR page.</summary>
+    public string? Email { get; set; }
+    /// <summary>Gets or sets the key type last chosen on the Key &amp; CSR page.</summary>
+    public KeyAlgorithm KeyAlgorithm { get; set; } = KeyAlgorithm.Rsa2048;
+    /// <summary>Gets or sets the PFX compatibility last chosen on the Verify &amp; Build PFX page.</summary>
+    public PfxCompatibility PfxCompatibility { get; set; } = PfxCompatibility.Modern;
+    /// <summary>Gets or sets a value indicating whether building a PFX also saves PEM files.</summary>
+    public bool WritePemFiles { get; set; } = true;
+    /// <summary>Gets or sets a value indicating whether Scan Website tests protocol versions.</summary>
+    public bool ProbeProtocols { get; set; } = true;
+    /// <summary>Gets or sets a value indicating whether Scan Website checks revocation.</summary>
+    public bool CheckRevocation { get; set; } = true;
+    /// <summary>Gets or sets the targets recently scanned on Scan Website, most recent first.</summary>
+    public List<string> RecentScanTargets { get; set; } = [];
+
+    /// <summary>Gets or sets the lines of the Scan List page (hosts and <c>#</c> comments), as typed.</summary>
+    public List<string> ScanList { get; set; } = [];
+
+    /// <summary>Gets or sets a value indicating whether the Scan List tests protocol versions.</summary>
+    public bool ScanListProbeProtocols { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the Scan List checks revocation.</summary>
+    public bool ScanListCheckRevocation { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the DNSSEC page also asks each name server of the zone directly.
+    /// </summary>
+    public bool DnssecCheckServers { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the DNS servers recently used on the pages that query DNS, most recent first; see
+    /// <see cref="DnsServerHistory"/>.
+    /// </summary>
+    public List<string> RecentDnsServers { get; set; } = [];
+
+    /// <summary>Gets or sets the main window's bounds from the last session.</summary>
+    public WindowPlacement? Window { get; set; }
+
+    /// <summary>Gets the default output folder: <c>CertCheck</c> in the user's Documents folder.</summary>
+    public static string DefaultOutputFolder =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "CertCheck");
+}
+
+/// <summary>
+/// Window bounds in the "restored" (not maximized) state. Width and height are device-independent units (as used by
+/// <c>Window.Width</c>); X and Y are screen pixels (as used by <c>Window.Position</c>).
+/// </summary>
+public sealed class WindowPlacement
+{
+    /// <summary>Gets or sets the width of the client area, in device-independent units.</summary>
+    public double Width { get; set; }
+    /// <summary>Gets or sets the height of the client area, in device-independent units.</summary>
+    public double Height { get; set; }
+    /// <summary>Gets or sets the window's horizontal position in screen pixels, or null to center the window.</summary>
+    public int? X { get; set; }
+    /// <summary>Gets or sets the window's vertical position in screen pixels, or null to center the window.</summary>
+    public int? Y { get; set; }
+    /// <summary>Gets or sets a value indicating whether the window was maximized.</summary>
+    public bool Maximized { get; set; }
+}
+
+/// <summary>Holds the <see cref="AppSettings"/> and saves them.</summary>
+public interface ISettingsStore
+{
+    /// <summary>Gets the settings; changes are kept when <see cref="Save"/> is called.</summary>
+    AppSettings Settings { get; }
+
+    /// <summary>Saves <see cref="Settings"/>.</summary>
+    void Save();
+}
+
+/// <summary>A settings store that keeps the settings in memory only and counts the saves, for tests.</summary>
+/// <param name="settings">The initial settings, or null for the defaults.</param>
+public sealed class InMemorySettingsStore(AppSettings? settings = null) : ISettingsStore
+{
+    /// <inheritdoc />
+    public AppSettings Settings { get; } = settings ?? new AppSettings();
+
+    /// <summary>Gets the number of times <see cref="Save"/> was called.</summary>
+    public int SaveCount { get; private set; }
+
+    /// <summary>Counts the call; nothing is written.</summary>
+    public void Save() => SaveCount++;
+}
+
+/// <summary>
+/// Stores settings as JSON in <c>CertCheck.settings.json</c> next to the executable, so the app is portable (copy the
+/// folder and the settings go with it). When that folder cannot be written (e.g. under Program Files), settings are
+/// saved to the per-user folder (e.g. <c>%APPDATA%\CertCheck\settings.json</c>) instead. Settings found only there
+/// (from earlier versions) are imported and written to the portable file on the next save. A macOS app bundle is never
+/// written to; see <see cref="StorageLocations"/>.
+/// </summary>
+public sealed class JsonSettingsStore : ISettingsStore
+{
+    /// <summary>The name of the portable settings file next to the executable.</summary>
+    public const string FileName = "CertCheck.settings.json";
+
+    private readonly string? _fallbackPath;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="JsonSettingsStore"/> class at
+    /// <see cref="StorageLocations.Current"/>: normally next to the executable, with the per-user fallback.
+    /// </summary>
+    public JsonSettingsStore()
+        : this(StorageLocations.Current.SettingsPath, StorageLocations.Current.SettingsFallbackPath, StorageLocations.Current.SettingsImportPaths)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="JsonSettingsStore"/> class and loads the settings from the first
+    /// location that has them, or starts with the defaults.
+    /// </summary>
+    /// <param name="path">Where settings are saved.</param>
+    /// <param name="fallbackPath">Where settings are saved when <paramref name="path"/> cannot be written.</param>
+    /// <param name="importPaths">
+    /// Where earlier versions saved settings: read when <paramref name="path"/> has none (before
+    /// <paramref name="fallbackPath"/>), never written.
+    /// </param>
+    public JsonSettingsStore(string path, string? fallbackPath = null, IReadOnlyList<string>? importPaths = null)
+    {
+        Location = path;
+        _fallbackPath = fallbackPath;
+        string?[] sources = [path, .. (importPaths ?? []), fallbackPath];
+        Settings = sources.OfType<string>().Select(Load).FirstOrDefault(settings => settings is not null) ?? new AppSettings();
+    }
+
+    /// <inheritdoc />
+    public AppSettings Settings { get; }
+
+    /// <summary>
+    /// Gets where settings are saved; changes to the fallback when the portable location is read-only.
+    /// </summary>
+    public string Location { get; private set; }
+
+    /// <summary>
+    /// Saves the settings to <see cref="Location"/>, or to the fallback path when that cannot be written, which then
+    /// becomes the <see cref="Location"/>. I/O and access errors are ignored.
+    /// </summary>
+    public void Save()
+    {
+        var json = JsonSerializer.Serialize(Settings, SettingsJsonContext.Default.AppSettings);
+        if (TryWrite(Location, json))
+        {
+            return;
+        }
+
+        // Preferences are a convenience; never fail the app because they cannot be written.
+        if (_fallbackPath is not null && _fallbackPath != Location && TryWrite(_fallbackPath, json))
+        {
+            Location = _fallbackPath;
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="json"/> to <paramref name="path"/>, creating the folder if needed, and returns false when
+    /// the file cannot be written.
+    /// </summary>
+    private static bool TryWrite(string path, string json)
+    {
+        var temporary = path + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+
+            // Write then rename, so an interrupted save never leaves a truncated settings file.
+            File.WriteAllText(temporary, json);
+            File.Move(temporary, path, overwrite: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            try
+            {
+                File.Delete(temporary);
+            }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+            {
+                // Best effort: a leftover temporary file is harmless.
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Reads the settings saved at <paramref name="path"/>, or returns null when the file is missing, unreadable or
+    /// corrupt.
+    /// </summary>
+    private static AppSettings? Load(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                return JsonSerializer.Deserialize(File.ReadAllText(path), SettingsJsonContext.Default.AppSettings);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            // Unreadable or corrupt: the next location is tried, then the defaults are used.
+        }
+
+        return null;
+    }
+}
+
+/// <summary>
+/// Where settings and downloaded data files (Mozilla's root list, CCADB's CAA identifiers, the Public Suffix List) are
+/// kept. Normally next to the executable, so the folder is portable, then a per-user folder
+/// (<c>%APPDATA%\CertCheck</c>, <c>~/.config/CertCheck</c>) when that cannot be written. On macOS, when the executable
+/// is inside an app bundle (<c>CertCheck.app/Contents/MacOS</c>), the bundle is never written to, because a changed
+/// bundle no longer matches its code signature: everything goes to <c>~/Library/Application Support/CertCheck</c>
+/// instead, and settings that earlier versions saved inside the bundle are carried over.
+/// </summary>
+/// <param name="SettingsPath">Where settings are saved.</param>
+/// <param name="SettingsFallbackPath">
+/// Where settings are saved when <paramref name="SettingsPath"/> cannot be written.
+/// </param>
+/// <param name="SettingsImportPaths">
+/// Where earlier versions saved settings: only read, see <see cref="JsonSettingsStore"/>.
+/// </param>
+/// <param name="DataFolders">
+/// Folders for downloaded data files: copies in all of them are read, the first writable one is used for saving.
+/// </param>
+public sealed record StorageLocations(
+    string SettingsPath, string SettingsFallbackPath, IReadOnlyList<string> SettingsImportPaths, IReadOnlyList<string> DataFolders)
+{
+    /// <summary>Gets the locations for this computer and this copy of CertCheck.</summary>
+    public static StorageLocations Current { get; } = Select(OperatingSystem.IsMacOS(), AppContext.BaseDirectory,
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
+    /// <summary>Chooses the locations for an operating system and set of folders.</summary>
+    /// <param name="macOS">Whether this is macOS.</param>
+    /// <param name="baseDirectory">
+    /// The folder containing the executable (<see cref="AppContext.BaseDirectory"/>).
+    /// </param>
+    /// <param name="applicationData">
+    /// The per-user configuration folder (<see cref="Environment.SpecialFolder.ApplicationData"/>).
+    /// </param>
+    /// <param name="home">The user's home folder.</param>
+    /// <returns>The settings and data locations to use.</returns>
+    public static StorageLocations Select(bool macOS, string baseDirectory, string applicationData, string home)
+    {
+        var perUser = Path.Combine(applicationData, "CertCheck");
+        var fallback = Path.Combine(perUser, "settings.json");
+        var portable = Path.Combine(baseDirectory, JsonSettingsStore.FileName);
+        if (macOS && IsMacAppBundle(baseDirectory))
+        {
+            var support = Path.Combine(home, "Library", "Application Support", "CertCheck");
+            return new StorageLocations(Path.Combine(support, "settings.json"), fallback, [portable], [support, perUser]);
+        }
+
+        return new StorageLocations(portable, fallback, [], [baseDirectory, perUser]);
+    }
+
+    /// <summary>
+    /// Determines whether <paramref name="directory"/> is the executable folder of a macOS app
+    /// (<c>Name.app/Contents/MacOS</c>).
+    /// </summary>
+    /// <param name="directory">The folder to check.</param>
+    /// <returns>true when the folder is inside a macOS app bundle; otherwise, false.</returns>
+    public static bool IsMacAppBundle(string directory)
+    {
+        var parts = directory.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length >= 3
+               && parts[^1].Equals("MacOS", StringComparison.OrdinalIgnoreCase)
+               && parts[^2].Equals("Contents", StringComparison.OrdinalIgnoreCase)
+               && parts[^3].EndsWith(".app", StringComparison.OrdinalIgnoreCase);
+    }
+}
+
+/// <summary>Source-generated JSON serializer for <see cref="AppSettings"/>, indented, with enums as strings.</summary>
+[JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(AppSettings))]
+internal sealed partial class SettingsJsonContext : JsonSerializerContext;

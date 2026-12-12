@@ -1,0 +1,308 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:CertCheck.App.ViewModels"
+             x:Class="CertCheck.App.Views.VerifyView"
+             x:DataType="vm:VerifyViewModel">
+  <Grid RowDefinitions="Auto,*" Margin="30,26,30,0">
+    <StackPanel Spacing="5" Margin="0,0,0,20">
+      <TextBlock Classes="h1" Text="Verify certificate &amp; build PFX" />
+      <TextBlock Classes="subtitle" MaxWidth="980" HorizontalAlignment="Left"
+                 Text="Paste or open the certificate, its CA chain and the private key, in any order. CertCheck confirms the key matches, links every certificate to its issuer, puts the chain in the right order and builds an installable PFX." />
+    </StackPanel>
+
+    <Grid Grid.Row="1" ColumnDefinitions="5*,22,6*">
+      <!-- ===== Inputs ===== -->
+      <ScrollViewer Padding="0,0,8,28">
+        <StackPanel Spacing="14">
+          <Border Classes="card">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="Auto,*,Auto">
+                <Border Classes="stepBadge" VerticalAlignment="Top" Margin="0,1,10,0">
+                  <TextBlock Classes="step" Text="1" />
+                </Border>
+                <StackPanel Grid.Column="1" Spacing="1">
+                  <TextBlock Classes="h2" Text="Certificate" />
+                  <TextBlock Classes="muted" Text="The server certificate from your CA. A full-chain file works too." />
+                </StackPanel>
+                <Button Grid.Column="2" VerticalAlignment="Top" Command="{Binding OpenFilesCommand}"
+                        ToolTip.Tip="Open .crt, .cer, .pem, .p7b and .key files. Each is sorted into the right box.">
+                  <StackPanel Orientation="Horizontal" Spacing="7">
+                    <PathIcon Data="{StaticResource IconFolderOpen}" />
+                    <TextBlock Text="Open files…" />
+                  </StackPanel>
+                </Button>
+              </Grid>
+              <TextBox Classes="pem" Height="148" Text="{Binding CertificateText}"
+                       PlaceholderText="-----BEGIN CERTIFICATE-----&#10;MIIGKzCCBROgAwIBAgIQ…&#10;-----END CERTIFICATE-----" />
+            </StackPanel>
+          </Border>
+
+          <Border Classes="card">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="Auto,*">
+                <Border Classes="stepBadge" VerticalAlignment="Top" Margin="0,1,10,0">
+                  <TextBlock Classes="step" Text="2" />
+                </Border>
+                <StackPanel Grid.Column="1" Spacing="1">
+                  <TextBlock Classes="h2" Text="Intermediate / CA chain" />
+                  <TextBlock Classes="muted" Text="Optional. The CA bundle from your certificate authority. Missing intermediates can be downloaded for you." />
+                </StackPanel>
+              </Grid>
+              <TextBox Classes="pem" Height="148" Text="{Binding ChainText}"
+                       PlaceholderText="-----BEGIN CERTIFICATE-----&#10;(intermediate CA)&#10;-----END CERTIFICATE-----" />
+            </StackPanel>
+          </Border>
+
+          <Border Classes="card">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="Auto,*">
+                <Border Classes="stepBadge" VerticalAlignment="Top" Margin="0,1,10,0">
+                  <TextBlock Classes="step" Text="3" />
+                </Border>
+                <StackPanel Grid.Column="1" Spacing="1">
+                  <TextBlock Classes="h2" Text="Private key" />
+                  <TextBlock Classes="muted" Text="The key generated with the CSR. It stays on this computer." />
+                </StackPanel>
+              </Grid>
+              <TextBox Classes="pem" Height="118" Text="{Binding KeyText}"
+                       PlaceholderText="-----BEGIN PRIVATE KEY-----&#10;MIIEvQIBADANBgkqhkiG9w0BAQEFAASC…&#10;-----END PRIVATE KEY-----" />
+              <StackPanel Spacing="4" IsVisible="{Binding IsKeyEncrypted}">
+                <TextBlock Classes="label" Text="Key passphrase" />
+                <TextBox PasswordChar="●" Text="{Binding KeyPassphrase}" PlaceholderText="This key is encrypted. Enter its passphrase." />
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <TextBlock Classes="h3" Text="Host names to check (optional)" />
+              <TextBox Text="{Binding HostNames}" PlaceholderText="www.example.com, example.com" />
+              <TextBlock Classes="muted" Text="Confirms the certificate covers each name, the way browsers check it." />
+            </StackPanel>
+          </Border>
+
+          <Grid ColumnDefinitions="Auto,Auto,*">
+            <Button Classes="accent big" Command="{Binding AnalyzeCommand}" HotKey="Ctrl+Enter" ToolTip.Tip="Analyze (Ctrl+Enter)">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <PathIcon Data="{StaticResource IconShieldCheck}" />
+                <TextBlock Text="Analyze" />
+              </StackPanel>
+            </Button>
+            <Button Grid.Column="1" Classes="big" Margin="8,0,0,0" Command="{Binding ClearCommand}" Content="Clear" />
+            <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="10">
+              <ProgressBar IsIndeterminate="True" Width="70" MinWidth="70" IsVisible="{Binding IsBusy}" />
+              <TextBlock Classes="muted" Text="{Binding InputSummary}" VerticalAlignment="Center" />
+            </StackPanel>
+          </Grid>
+          <Border Classes="inset" Padding="10,8" IsVisible="{Binding InputMessage, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <SelectableTextBlock Classes="body" Text="{Binding InputMessage}" />
+          </Border>
+          <TextBlock Classes="muted" Text="Tip: drop certificate or key files anywhere on this page. Results update automatically as you paste." />
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- ===== Results ===== -->
+      <ScrollViewer Grid.Column="2" Padding="0,0,8,28">
+        <Panel>
+          <Border Classes="card" Padding="28" IsVisible="{Binding !HasResult}" VerticalAlignment="Top">
+            <StackPanel Spacing="16">
+              <Border Width="58" Height="58" CornerRadius="29" HorizontalAlignment="Left" Background="{DynamicResource AccentSoftBrush}">
+                <PathIcon Data="{StaticResource IconShieldCheck}" Width="28" Height="28" Foreground="{DynamicResource AccentBrush}" />
+              </Border>
+              <StackPanel Spacing="4">
+                <TextBlock Classes="h2" FontSize="18" Text="Results appear here as soon as you paste" />
+                <TextBlock Classes="body" TextWrapping="Wrap"
+                           Text="Every check runs locally with OpenSSL. Nothing is uploaded; only the optional revocation check contacts the CA." />
+              </StackPanel>
+              <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="Auto,*">
+                  <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                  <TextBlock Grid.Column="1" Classes="body" Text="The private key matches the certificate (modulus / public key comparison)" />
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*">
+                  <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                  <TextBlock Grid.Column="1" Classes="body" Text="Each certificate is signed by the next one, with no missing, wrong or extra certificates" />
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*">
+                  <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                  <TextBlock Grid.Column="1" Classes="body" Text="The chain is in the right order and ends at a root this computer trusts" />
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*">
+                  <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                  <TextBlock Grid.Column="1" Classes="body" Text="Validity dates, key strength, signature algorithms and host names" />
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*">
+                  <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                  <TextBlock Grid.Column="1" Classes="body" Text="On request, asks the CA whether any certificate has been revoked (OCSP / CRL)" />
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*">
+                  <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                  <TextBlock Grid.Column="1" Classes="body" Text="Then builds a PFX with the key, certificate and chain in the correct order" />
+                </Grid>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <StackPanel Spacing="14" IsVisible="{Binding HasResult}">
+            <ContentControl Content="{Binding Verdict}" ContentTemplate="{StaticResource VerdictTemplate}" />
+
+            <Border Classes="card">
+              <StackPanel Spacing="12">
+                <StackPanel Spacing="1">
+                  <TextBlock Classes="h2" Text="Certificate chain" />
+                  <TextBlock Classes="muted" Text="In the correct order: your certificate first, each followed by the CA that issued it." />
+                </StackPanel>
+                <WrapPanel Margin="0,0,0,-6">
+                  <Button Classes="accent" Command="{Binding FetchMissingCommand}" IsVisible="{Binding CanFetchMissing}" Margin="0,0,8,6"
+                          ToolTip.Tip="Download the missing intermediate from the URL in the certificate (AIA) and verify its signature.">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                      <PathIcon Data="{StaticResource IconDownload}" />
+                      <TextBlock Text="Fetch missing intermediate" />
+                    </StackPanel>
+                  </Button>
+                  <Button Command="{Binding CheckRevocationCommand}" IsVisible="{Binding CanCheckRevocation}" Margin="0,0,8,6"
+                          ToolTip.Tip="Ask each CA's OCSP responder, or download its CRL, to confirm no certificate in the chain has been revoked. Only the addresses listed in the certificates are contacted.">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                      <PathIcon Data="{StaticResource IconCertificate}" />
+                      <TextBlock Text="Check revocation" />
+                    </StackPanel>
+                  </Button>
+                  <Button Command="{Binding CopyChainCommand}" Margin="0,0,8,6" ToolTip.Tip="Copy the chain as PEM in the correct order.">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                      <PathIcon Data="{StaticResource IconCopy}" />
+                      <TextBlock Text="Copy chain" />
+                    </StackPanel>
+                  </Button>
+                </WrapPanel>
+                <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsCheckingRevocation}" />
+                <Border Classes="inset" Padding="10,8" IsVisible="{Binding FetchStatus, Converter={x:Static ObjectConverters.IsNotNull}}">
+                  <SelectableTextBlock Classes="body" Text="{Binding FetchStatus}" />
+                </Border>
+                <ItemsControl ItemsSource="{Binding ChainItems}" ItemTemplate="{StaticResource ChainItemTemplate}" />
+                <StackPanel Spacing="10" IsVisible="{Binding HasCrossSigned}" Margin="0,6,0,0">
+                  <TextBlock Classes="h3" Text="Cross-signed path (for clients without this root)" />
+                  <ItemsControl ItemsSource="{Binding CrossSignedItems}" ItemTemplate="{StaticResource ChainItemTemplate}" />
+                </StackPanel>
+                <StackPanel Spacing="10" IsVisible="{Binding HasUnused}" Margin="0,6,0,0">
+                  <TextBlock Classes="h3" Text="Supplied, but not part of this chain" />
+                  <ItemsControl ItemsSource="{Binding UnusedItems}" ItemTemplate="{StaticResource ChainItemTemplate}" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="4">
+                <TextBlock Classes="h2" Text="Findings" />
+                <ItemsControl ItemsSource="{Binding Findings}" ItemTemplate="{StaticResource FindingTemplate}" />
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card" IsVisible="{Binding HasKeyComparison}">
+              <StackPanel Spacing="8">
+                <TextBlock Classes="h2" Text="Private key vs certificate" />
+                <TextBlock Classes="body" Text="{Binding KeyStatus}" />
+                <ItemsControl ItemsSource="{Binding KeyComparison}" ItemTemplate="{StaticResource DetailRowTemplate}" />
+                <TextBlock Classes="muted" Text="Equivalent OpenSSL check: openssl x509 -noout -modulus -in cert.crt | openssl md5   and   openssl rsa -noout -modulus -in key.key | openssl md5" />
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="14">
+                <Grid ColumnDefinitions="Auto,*">
+                  <Border Width="40" Height="40" CornerRadius="10" Margin="0,0,12,0" Background="{DynamicResource AccentSoftBrush}">
+                    <PathIcon Data="{StaticResource IconLock}" Width="20" Height="20" Foreground="{DynamicResource AccentBrush}" />
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                    <TextBlock Classes="h2" Text="Build PFX" />
+                    <TextBlock Classes="muted" Text="Key, certificate and chain in one password-protected file for IIS, Windows, Azure and most appliances." />
+                  </StackPanel>
+                </Grid>
+
+                <Border Classes="sevPanel warning" Padding="12,10"
+                        IsVisible="{Binding ExportBlockedReason, Converter={x:Static ObjectConverters.IsNotNull}}">
+                  <Grid ColumnDefinitions="Auto,*">
+                    <PathIcon Classes="sev warning" Width="16" Height="16" Margin="0,0,10,0" />
+                    <TextBlock Grid.Column="1" Classes="body" Text="{Binding ExportBlockedReason}" />
+                  </Grid>
+                </Border>
+
+                <Grid ColumnDefinitions="*,14,*" RowDefinitions="Auto,Auto">
+                  <StackPanel>
+                    <TextBlock Classes="label" Text="PFX password" />
+                    <TextBox PasswordChar="●" Text="{Binding PfxPassword}" PlaceholderText="Required" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="2">
+                    <TextBlock Classes="label" Text="Confirm password" />
+                    <TextBox PasswordChar="●" Text="{Binding PfxPasswordConfirm}" PlaceholderText="Type it again" />
+                  </StackPanel>
+                  <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Margin="0,6,0,0" FontSize="12" Classes="sevText warning"
+                             Text="{Binding PasswordAdvice}" IsVisible="{Binding PasswordAdvice, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                </Grid>
+
+                <Grid ColumnDefinitions="*,14,*">
+                  <StackPanel>
+                    <TextBlock Classes="label" Text="Friendly name" />
+                    <TextBox Text="{Binding FriendlyName}" PlaceholderText="Shown in Windows certificate manager / IIS" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="2">
+                    <TextBlock Classes="label" Text="Encryption" />
+                    <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding CompatibilityOptions}" SelectedItem="{Binding SelectedCompatibility}">
+                      <ComboBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ChoiceOption">
+                          <TextBlock Text="{Binding Title}" />
+                        </DataTemplate>
+                      </ComboBox.ItemTemplate>
+                    </ComboBox>
+                  </StackPanel>
+                </Grid>
+                <TextBlock Classes="muted" Text="{Binding SelectedCompatibility.Description}" Margin="0,-6,0,0" />
+
+                <StackPanel Spacing="4">
+                  <CheckBox IsChecked="{Binding IncludeRoot}" IsEnabled="{Binding CanIncludeRoot}"
+                            Content="{Binding IncludeRootText}" />
+                  <CheckBox IsChecked="{Binding WritePemFiles}"
+                            Content="Also save PEM files (.crt, .chain.pem, .fullchain.pem) for Apache, nginx and load balancers" />
+                </StackPanel>
+
+                <StackPanel Spacing="5">
+                  <TextBlock Classes="label" Text="Save to folder" />
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBox Text="{Binding OutputFolder}" />
+                    <Button Grid.Column="1" Margin="8,0,0,0" Command="{Binding BrowseOutputFolderCommand}" Content="Browse…" />
+                  </Grid>
+                  <TextBlock Classes="muted" Text="Files are saved directly in this folder, named after the certificate, e.g. www.example.com_2026-11-17_093015.pfx" />
+                </StackPanel>
+
+                <Grid ColumnDefinitions="Auto,*">
+                  <Button Classes="accent big" Command="{Binding BuildPfxCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <PathIcon Data="{StaticResource IconLock}" />
+                      <TextBlock Text="Create PFX" />
+                    </StackPanel>
+                  </Button>
+                  <TextBlock Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" Classes="muted"
+                             Text="{Binding PasswordProblem}" IsVisible="{Binding ExportBlockedReason, Converter={x:Static ObjectConverters.IsNull}}" />
+                </Grid>
+
+                <Border Classes="sevPanel" Classes.ok="{Binding ExportSucceeded}" Classes.error="{Binding !ExportSucceeded}" Padding="14,12"
+                        IsVisible="{Binding ExportMessage, Converter={x:Static ObjectConverters.IsNotNull}}">
+                  <Grid ColumnDefinitions="Auto,*,Auto">
+                    <PathIcon Classes="sev" Classes.ok="{Binding ExportSucceeded}" Classes.error="{Binding !ExportSucceeded}" Margin="0,0,10,0" VerticalAlignment="Top" />
+                    <SelectableTextBlock Grid.Column="1" Classes="body" Text="{Binding ExportMessage}" />
+                    <Button Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Command="{Binding OpenExportFolderCommand}"
+                            IsVisible="{Binding ExportSucceeded}">
+                      <StackPanel Orientation="Horizontal" Spacing="7">
+                        <PathIcon Data="{StaticResource IconFolderOpen}" />
+                        <TextBlock Text="Open folder" />
+                      </StackPanel>
+                    </Button>
+                  </Grid>
+                </Border>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </Panel>
+      </ScrollViewer>
+    </Grid>
+  </Grid>
+</UserControl>

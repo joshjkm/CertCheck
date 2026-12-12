@@ -1,0 +1,212 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:CertCheck.App.ViewModels"
+             x:Class="CertCheck.App.Views.RedirectCheckView"
+             x:DataType="vm:RedirectCheckViewModel">
+  <Grid RowDefinitions="Auto,Auto,*" Margin="30,26,30,0">
+    <StackPanel Spacing="5" Margin="0,0,0,20">
+      <TextBlock Classes="h1" Text="Check a redirect" />
+      <TextBlock Classes="subtitle" MaxWidth="980" HorizontalAlignment="Left"
+                 Text="Requests a URL and follows each redirect one step at a time: 3xx status and Location header, HTTPS with a valid certificate (checked by OpenSSL), no fall back to HTTP, and where it ends. Send the request to a specific server to test a redirect before DNS points to it." />
+    </StackPanel>
+
+    <Border Grid.Row="1" Classes="card" Margin="0,0,8,14">
+      <StackPanel Spacing="12">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBox Classes="big" Text="{Binding Url}" PlaceholderText="http://example.com/old-page   ·   example.com (http:// is assumed)">
+            <TextBox.InnerLeftContent>
+              <PathIcon Data="{StaticResource IconRedirect}" Width="18" Height="18" Margin="12,0,0,0"
+                        Foreground="{DynamicResource TextMutedBrush}" />
+            </TextBox.InnerLeftContent>
+            <TextBox.KeyBindings>
+              <KeyBinding Gesture="Enter" Command="{Binding CheckCommand}" />
+            </TextBox.KeyBindings>
+          </TextBox>
+          <Panel Grid.Column="1" Margin="10,0,0,0">
+            <Button Classes="accent big" MinWidth="120" Command="{Binding CheckCommand}" IsVisible="{Binding !CheckCommand.IsRunning}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <PathIcon Data="{StaticResource IconPlay}" />
+                <TextBlock Text="Check" />
+              </StackPanel>
+            </Button>
+            <Button Classes="big" MinWidth="120" Command="{Binding CheckCancelCommand}" IsVisible="{Binding CheckCommand.IsRunning}" Content="Cancel" />
+          </Panel>
+        </Grid>
+        <ProgressBar IsIndeterminate="True" IsVisible="{Binding CheckCommand.IsRunning}" />
+        <Grid ColumnDefinitions="2*,14,3*,14,2*">
+          <StackPanel>
+            <TextBlock Classes="label" Text="Connect to (optional)" />
+            <TextBox Text="{Binding ConnectTo}" PlaceholderText="IP address or host name"
+                     ToolTip.Tip="Send requests for the URL's host to this server instead of the address in DNS, e.g. a new web server before DNS is changed. The Host header and certificate check still use the URL's host name. Other hosts in the chain are resolved normally." />
+          </StackPanel>
+          <StackPanel Grid.Column="2">
+            <TextBlock Classes="label" Text="Expected final URL (optional)" />
+            <TextBox Text="{Binding ExpectedUrl}" PlaceholderText="https://www.example.com/new-page"
+                     ToolTip.Tip="Where the redirects should end. Without a scheme (www.example.com/page), only the host and path are compared." />
+          </StackPanel>
+          <StackPanel Grid.Column="4">
+            <TextBlock Classes="label" Text="DNS server" />
+            <ContentControl Content="{Binding DnsServer}" ContentTemplate="{StaticResource DnsServerTemplate}" />
+          </StackPanel>
+        </Grid>
+        <Border Classes="sevPanel error" Padding="12,10" IsVisible="{Binding ErrorMessage, Converter={x:Static ObjectConverters.IsNotNull}}">
+          <Grid ColumnDefinitions="Auto,*">
+            <PathIcon Classes="sev error" Margin="0,0,10,0" VerticalAlignment="Top" />
+            <SelectableTextBlock Grid.Column="1" Classes="body" Text="{Binding ErrorMessage}" />
+          </Grid>
+        </Border>
+        <TextBlock Classes="muted" Text="{Binding Status}" IsVisible="{Binding Status, Converter={x:Static ObjectConverters.IsNotNull}}" />
+      </StackPanel>
+    </Border>
+
+    <ScrollViewer Grid.Row="2" Padding="0,0,8,28">
+      <Panel>
+        <Border Classes="card" Padding="28" IsVisible="{Binding !HasResult}" VerticalAlignment="Top">
+          <Grid ColumnDefinitions="Auto,*">
+            <Border Width="58" Height="58" CornerRadius="29" VerticalAlignment="Top" Margin="0,0,20,0" Background="{DynamicResource AccentSoftBrush}">
+              <PathIcon Data="{StaticResource IconRedirect}" Width="28" Height="28" Foreground="{DynamicResource AccentBrush}" />
+            </Border>
+            <StackPanel Grid.Column="1" Spacing="10">
+              <TextBlock Classes="h2" FontSize="18" Text="Enter a URL and press Check" />
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="Each request in the chain with its status, Location header, address and timing (redirects are never followed silently)" />
+              </Grid>
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="Permanent (301/308) or temporary (302/307) redirects, HTTP → HTTPS, loops, too many hops, and HTTPS → HTTP downgrades" />
+              </Grid>
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="The certificate of every HTTPS server: host name, validity, trust and missing intermediates, plus HSTS on the final page" />
+              </Grid>
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="Whether the chain ends at the URL you expect, even when testing a server DNS doesn't point to yet (Connect to)" />
+              </Grid>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <StackPanel Spacing="14" IsVisible="{Binding HasResult}">
+          <ContentControl Content="{Binding Verdict}" ContentTemplate="{StaticResource VerdictTemplate}" />
+
+          <Grid ColumnDefinitions="3*,16,2*">
+            <StackPanel Spacing="12">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="1" VerticalAlignment="Center">
+                  <TextBlock Classes="h2" Text="Requests" />
+                  <TextBlock Classes="muted" Text="In order. Each redirect is followed by the request it points to." />
+                </StackPanel>
+                <Button Grid.Column="1" Command="{Binding CopyReportCommand}" VerticalAlignment="Center"
+                        ToolTip.Tip="Copy the chain and findings as text for a ticket or e-mail.">
+                  <StackPanel Orientation="Horizontal" Spacing="7">
+                    <PathIcon Data="{StaticResource IconCopy}" />
+                    <TextBlock Text="Copy report" />
+                  </StackPanel>
+                </Button>
+              </Grid>
+              <ItemsControl ItemsSource="{Binding Hops}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:RedirectHopViewModel">
+                    <StackPanel>
+                      <Border Classes="card" Padding="0" ClipToBounds="True">
+                        <Grid ColumnDefinitions="4,*">
+                          <Border Classes="sevStrip" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                                  Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" />
+                          <StackPanel Grid.Column="1" Margin="16,13,16,12" Spacing="5">
+                            <Grid ColumnDefinitions="*,Auto">
+                              <TextBlock Classes="overline" Text="{Binding RoleLabel}" VerticalAlignment="Center" />
+                              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center"
+                                          DataContext="{Binding StatusSeverity}" x:DataType="vm:StatusBadge">
+                                <PathIcon Classes="sev" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                                          Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" Width="14" Height="14" />
+                                <TextBlock Classes="sevText" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                                           Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                                           Text="{Binding Text}" FontSize="12.5" FontWeight="SemiBold" />
+                              </StackPanel>
+                            </Grid>
+                            <SelectableTextBlock Text="{Binding Url}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"
+                                                 Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <TextBlock Text="{Binding ConnectionText}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"
+                                       IsVisible="{Binding ConnectionText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                            <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding HasLocation}">
+                              <TextBlock Text="Location:" FontSize="12.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,6,0" />
+                              <SelectableTextBlock Grid.Column="1" Classes="mono" Text="{Binding Location}" TextWrapping="Wrap"
+                                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                            </Grid>
+                            <SelectableTextBlock Classes="body" Text="{Binding Error}" IsVisible="{Binding HasError}"
+                                                 Foreground="{DynamicResource ErrorBrush}" />
+                            <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding HasTls}">
+                              <PathIcon Data="{StaticResource IconLock}" Width="12" Height="12" Margin="0,2,7,0" VerticalAlignment="Top"
+                                        Foreground="{DynamicResource TextMutedBrush}" />
+                              <StackPanel Grid.Column="1" Spacing="2">
+                                <TextBlock Text="{Binding TlsText}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding CertificateText}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"
+                                           IsVisible="{Binding HasCertificate}" />
+                              </StackPanel>
+                            </Grid>
+                            <ItemsControl ItemsSource="{Binding Findings}" ItemTemplate="{StaticResource CompactFindingTemplate}"
+                                          IsVisible="{Binding HasFindings}" />
+                            <Grid ColumnDefinitions="*,Auto" Margin="0,2,0,0">
+                              <Expander Classes="details" IsVisible="{Binding HasHeaders}" IsExpanded="{Binding IsExpanded}" HorizontalAlignment="Stretch">
+                                <Expander.Header>
+                                  <TextBlock Text="Response headers" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+                                </Expander.Header>
+                                <ItemsControl ItemsSource="{Binding Headers}" ItemTemplate="{StaticResource DetailRowTemplate}" Margin="0,6,0,0" />
+                              </Expander>
+                              <Button Grid.Column="1" Classes="subtle" VerticalAlignment="Top" IsVisible="{Binding IsHttps}"
+                                      Command="{Binding $parent[ItemsControl].((vm:RedirectCheckViewModel)DataContext).ScanHopCommand}"
+                                      CommandParameter="{Binding}"
+                                      ToolTip.Tip="Open this server on the Scan Website page for a full certificate, chain, revocation and protocol check.">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                  <PathIcon Data="{StaticResource IconGlobe}" />
+                                  <TextBlock Text="Scan server" />
+                                </StackPanel>
+                              </Button>
+                            </Grid>
+                          </StackPanel>
+                        </Grid>
+                      </Border>
+                      <StackPanel IsVisible="{Binding ShowConnector}" Orientation="Horizontal" Margin="26,0,0,0" Height="34">
+                        <Border Width="2" Background="{DynamicResource BorderStrongBrush}" />
+                        <PathIcon Data="{StaticResource IconArrowDown}" Width="14" Height="14" Margin="10,0,6,0"
+                                  Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="redirects to" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                      </StackPanel>
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+
+            <StackPanel Grid.Column="2" Spacing="14">
+              <Border Classes="card">
+                <StackPanel Spacing="10">
+                  <TextBlock Classes="h2" Text="Summary" />
+                  <ItemsControl ItemsSource="{Binding SummaryRows}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:DetailRow">
+                        <Grid ColumnDefinitions="110,*" Margin="0,3">
+                          <TextBlock Text="{Binding Label}" FontSize="12.5" Foreground="{DynamicResource TextMutedBrush}" />
+                          <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" FontSize="12.5" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextPrimaryBrush}" Classes.mono="{Binding Mono}" />
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </Border>
+              <Border Classes="card">
+                <StackPanel Spacing="4">
+                  <TextBlock Classes="h2" Text="Findings" />
+                  <ItemsControl ItemsSource="{Binding Findings}" ItemTemplate="{StaticResource FindingTemplate}" />
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </Grid>
+        </StackPanel>
+      </Panel>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

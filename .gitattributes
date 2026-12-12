@@ -1,0 +1,15 @@
+# Every text file is stored and checked out with LF line endings, on every platform (this overrides core.autocrlf).
+* text=auto eol=lf
+
+# Binary files: never converted.
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.pfx binary
+*.p12 binary
+*.der binary
+*.zip binary
+*.dll binary
+*.exe binary

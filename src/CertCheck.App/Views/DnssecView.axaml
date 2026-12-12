@@ -1,0 +1,217 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:CertCheck.App.ViewModels"
+             x:Class="CertCheck.App.Views.DnssecView"
+             x:DataType="vm:DnssecViewModel">
+  <UserControl.Resources>
+    <!-- A DS, key, signature or record line: severity icon and monospaced text. -->
+    <DataTemplate x:Key="DnssecLineTemplate" x:DataType="vm:DnssecLineViewModel">
+      <Grid ColumnDefinitions="Auto,*" Margin="0,2">
+        <PathIcon Classes="sev" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                  Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                  Width="12" Height="12" Margin="0,3,8,0" VerticalAlignment="Top" />
+        <SelectableTextBlock Grid.Column="1" Classes="mono" Text="{Binding Text}" TextWrapping="Wrap" FontSize="11.5"
+                             Foreground="{DynamicResource TextPrimaryBrush}" />
+      </Grid>
+    </DataTemplate>
+
+    <!-- One zone of the chain of trust. -->
+    <DataTemplate x:Key="DnssecZoneTemplate" x:DataType="vm:DnssecZoneViewModel">
+      <Border Classes="card" Padding="0" ClipToBounds="True">
+        <Grid ColumnDefinitions="4,*">
+          <Border Classes="sevStrip" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                  Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" />
+          <StackPanel Grid.Column="1" Margin="16,12,16,13" Spacing="7">
+            <Grid ColumnDefinitions="*,Auto">
+              <SelectableTextBlock Classes="mono" Text="{Binding Title}" FontSize="14" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="10,0,0,0">
+                <PathIcon Classes="sev" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                          Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" Width="14" Height="14" />
+                <TextBlock Classes="sevText" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                           Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                           Text="{Binding StatusText}" FontSize="12.5" FontWeight="SemiBold" />
+              </StackPanel>
+            </Grid>
+            <SelectableTextBlock Classes="body" Text="{Binding Reason}" TextWrapping="Wrap" FontSize="12.5" />
+            <Border Classes="inset" Padding="10,8" IsVisible="{Binding HasLines}">
+              <ItemsControl ItemsSource="{Binding Lines}" ItemTemplate="{StaticResource DnssecLineTemplate}" />
+            </Border>
+            <ItemsControl ItemsSource="{Binding Findings}" ItemTemplate="{StaticResource CompactFindingTemplate}" IsVisible="{Binding HasFindings}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </DataTemplate>
+
+    <!-- One RRset of the answer, or the proof of a negative answer. -->
+    <DataTemplate x:Key="DnssecAnswerTemplate" x:DataType="vm:DnssecAnswerViewModel">
+      <Border Classes="card" Padding="0" ClipToBounds="True">
+        <Grid ColumnDefinitions="4,*">
+          <Border Classes="sevStrip" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                  Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" />
+          <StackPanel Grid.Column="1" Margin="16,12,16,13" Spacing="7">
+            <Grid ColumnDefinitions="*,Auto">
+              <SelectableTextBlock Classes="mono" Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Top" Margin="10,2,0,0">
+                <PathIcon Classes="sev" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                          Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" Width="14" Height="14" />
+                <TextBlock Classes="sevText" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                           Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                           Text="{Binding StatusText}" FontSize="12.5" FontWeight="SemiBold" />
+              </StackPanel>
+            </Grid>
+            <SelectableTextBlock Classes="body" Text="{Binding Reason}" TextWrapping="Wrap" FontSize="12.5" />
+            <Border Classes="inset" Padding="10,8" IsVisible="{Binding HasLines}">
+              <ItemsControl ItemsSource="{Binding Lines}" ItemTemplate="{StaticResource DnssecLineTemplate}" />
+            </Border>
+            <ItemsControl ItemsSource="{Binding Findings}" ItemTemplate="{StaticResource CompactFindingTemplate}" IsVisible="{Binding HasFindings}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </DataTemplate>
+    <!-- The name servers of the zone, each checked directly. -->
+    <DataTemplate x:Key="DnssecServersTemplate" x:DataType="vm:DnssecServersViewModel">
+      <Border Classes="card" Padding="0" ClipToBounds="True">
+        <Grid ColumnDefinitions="4,*">
+          <Border Classes="sevStrip" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                  Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" />
+          <StackPanel Grid.Column="1" Margin="16,12,16,13" Spacing="7">
+            <SelectableTextBlock Classes="mono" Text="{Binding Title}" FontSize="14" FontWeight="SemiBold"
+                                 Foreground="{DynamicResource TextPrimaryBrush}" />
+            <TextBlock Classes="muted" Text="{Binding Subtitle}" TextWrapping="Wrap" />
+            <Border Classes="inset" Padding="10,8" IsVisible="{Binding HasRows}">
+              <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource DnssecLineTemplate}" />
+            </Border>
+            <ItemsControl ItemsSource="{Binding Findings}" ItemTemplate="{StaticResource CompactFindingTemplate}" IsVisible="{Binding HasFindings}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </DataTemplate>
+  </UserControl.Resources>
+
+  <Grid RowDefinitions="Auto,Auto,*" Margin="30,26,30,0">
+    <StackPanel Spacing="5" Margin="0,0,0,20">
+      <TextBlock Classes="h1" Text="DNSSEC" />
+      <TextBlock Classes="subtitle" MaxWidth="980" HorizontalAlignment="Left"
+                 Text="Validates a name with DNSSEC on its own, from the root trust anchors: every DS and key on the way, every signature, and the proofs that names or records don't exist. When validation fails it shows the link that breaks it and what to change. Data comes from the DNS server you choose (asked with checking disabled), or from the zones' own name servers when it can't provide it." />
+    </StackPanel>
+
+    <Border Grid.Row="1" Classes="card" Margin="0,0,8,14">
+      <StackPanel Spacing="12">
+        <Grid ColumnDefinitions="*,Auto,Auto">
+          <TextBox Classes="big" Text="{Binding Name}" PlaceholderText="example.com   ·   www.example.com   ·   _25._tcp.mail.example.com">
+            <TextBox.InnerLeftContent>
+              <PathIcon Data="{StaticResource IconLock}" Width="18" Height="18" Margin="12,0,0,0"
+                        Foreground="{DynamicResource TextMutedBrush}" />
+            </TextBox.InnerLeftContent>
+            <TextBox.KeyBindings>
+              <KeyBinding Gesture="Enter" Command="{Binding CheckCommand}" />
+            </TextBox.KeyBindings>
+          </TextBox>
+          <ComboBox Grid.Column="1" Width="130" Margin="10,0,0,0" MinHeight="42" VerticalAlignment="Stretch" VerticalContentAlignment="Center"
+                    ItemsSource="{Binding TypeOptions}" SelectedItem="{Binding SelectedType}" ToolTip.Tip="Record type to validate" />
+          <Panel Grid.Column="2" Margin="10,0,0,0">
+            <Button Classes="accent big" MinWidth="120" Command="{Binding CheckCommand}" IsVisible="{Binding !CheckCommand.IsRunning}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <PathIcon Data="{StaticResource IconPlay}" />
+                <TextBlock Text="Validate" />
+              </StackPanel>
+            </Button>
+            <Button Classes="big" MinWidth="120" Command="{Binding CheckCancelCommand}" IsVisible="{Binding CheckCommand.IsRunning}" Content="Cancel" />
+          </Panel>
+        </Grid>
+        <ProgressBar IsIndeterminate="True" IsVisible="{Binding CheckCommand.IsRunning}" />
+        <WrapPanel>
+          <StackPanel Orientation="Horizontal" Margin="0,0,18,0">
+            <TextBlock Text="DNS server" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <ContentControl Width="300" Content="{Binding DnsServer}" ContentTemplate="{StaticResource DnsServerTemplate}" />
+          </StackPanel>
+          <CheckBox IsChecked="{Binding CheckServers}" Content="Check each name server" VerticalAlignment="Center"
+                    ToolTip.Tip="Also ask every address of every name server of the zone directly (UDP and TCP): finds lame servers, a secondary serving old data or expired signatures, different serials or keys, and NS records that differ between the parent and the zone. Needs outbound DNS (port 53) to the internet." />
+        </WrapPanel>
+        <Border Classes="sevPanel error" Padding="12,10" IsVisible="{Binding ErrorMessage, Converter={x:Static ObjectConverters.IsNotNull}}">
+          <Grid ColumnDefinitions="Auto,*">
+            <PathIcon Classes="sev error" Margin="0,0,10,0" VerticalAlignment="Top" />
+            <SelectableTextBlock Grid.Column="1" Classes="body" Text="{Binding ErrorMessage}" />
+          </Grid>
+        </Border>
+        <TextBlock Classes="muted" Text="{Binding Status}" IsVisible="{Binding Status, Converter={x:Static ObjectConverters.IsNotNull}}" />
+      </StackPanel>
+    </Border>
+
+    <ScrollViewer Grid.Row="2" Padding="0,0,8,28">
+      <Panel>
+        <Border Classes="card" Padding="28" IsVisible="{Binding !HasResult}" VerticalAlignment="Top">
+          <Grid ColumnDefinitions="Auto,*">
+            <Border Width="58" Height="58" CornerRadius="29" VerticalAlignment="Top" Margin="0,0,20,0" Background="{DynamicResource AccentSoftBrush}">
+              <PathIcon Data="{StaticResource IconLock}" Width="28" Height="28" Foreground="{DynamicResource AccentBrush}" />
+            </Border>
+            <StackPanel Grid.Column="1" Spacing="10">
+              <TextBlock Classes="h2" FontSize="18" Text="Enter a name and press Validate" />
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="Secure, not signed, or failing: the chain of trust from the root, with each zone's DS records, keys and signatures" />
+              </Grid>
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="For a failing zone, the exact link that breaks it: a DS that matches no key, an expired or bad signature, a missing proof" />
+              </Grid>
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="What will break soon: signatures about to expire, stale DS records, SHA-1, NSEC3 iterations, key rollovers waiting for the parent" />
+              </Grid>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <StackPanel Spacing="14" IsVisible="{Binding HasResult}">
+          <ContentControl Content="{Binding Verdict}" ContentTemplate="{StaticResource VerdictTemplate}" />
+
+          <Grid ColumnDefinitions="3*,16,2*">
+            <StackPanel Spacing="12">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="1" VerticalAlignment="Center">
+                  <TextBlock Classes="h2" Text="{Binding ResultTitle}" />
+                  <TextBlock Classes="muted" Text="{Binding SourceText}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Button Grid.Column="1" Command="{Binding CopyReportCommand}" VerticalAlignment="Center" Margin="10,0,0,0"
+                        ToolTip.Tip="Copy the chain, the answer and the findings as text for a ticket or e-mail.">
+                  <StackPanel Orientation="Horizontal" Spacing="7">
+                    <PathIcon Data="{StaticResource IconCopy}" />
+                    <TextBlock Text="Copy report" />
+                  </StackPanel>
+                </Button>
+              </Grid>
+              <TextBlock Classes="overline" Text="Chain of trust" />
+              <ItemsControl ItemsSource="{Binding Zones}" ItemTemplate="{StaticResource DnssecZoneTemplate}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <StackPanel Spacing="10" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+              </ItemsControl>
+              <TextBlock Classes="overline" Text="Answer" Margin="0,6,0,0" />
+              <ItemsControl ItemsSource="{Binding Answer}" ItemTemplate="{StaticResource DnssecAnswerTemplate}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <StackPanel Spacing="10" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+              </ItemsControl>
+              <TextBlock Classes="overline" Text="Name servers" Margin="0,6,0,0" IsVisible="{Binding HasServers}" />
+              <ContentControl Content="{Binding Servers}" ContentTemplate="{StaticResource DnssecServersTemplate}" IsVisible="{Binding HasServers}" />
+            </StackPanel>
+
+            <Border Grid.Column="2" Classes="card" VerticalAlignment="Top">
+              <StackPanel Spacing="4">
+                <TextBlock Classes="h2" Text="Findings" />
+                <ItemsControl ItemsSource="{Binding Findings}" ItemTemplate="{StaticResource FindingTemplate}" />
+              </StackPanel>
+            </Border>
+          </Grid>
+        </StackPanel>
+      </Panel>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

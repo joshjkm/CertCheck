@@ -1,0 +1,106 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:CertCheck.App.ViewModels"
+             x:Class="CertCheck.App.Views.ScanListView"
+             x:DataType="vm:ScanListViewModel">
+  <Grid RowDefinitions="Auto,Auto,*" Margin="30,26,30,0">
+    <StackPanel Spacing="5" Margin="0,0,0,20">
+      <TextBlock Classes="h1" Text="Scan List" />
+      <TextBlock Classes="subtitle" MaxWidth="980" HorizontalAlignment="Left"
+                 Text="Scans a list of hosts in one go and shows, per host, whether the certificate has expired or is about to, and whether the chain or the connection has a problem. Open a row to see its full result on the Scan Website page." />
+    </StackPanel>
+
+    <Border Grid.Row="1" Classes="card" Margin="0,0,8,14">
+      <StackPanel Spacing="12">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBox Name="ListTextBox" Classes="pem" Height="124" Text="{Binding ListText}"
+                   PlaceholderText="www.example.com&#x0A;host:8443&#x0A;# comment: one host[:port] per line" />
+          <StackPanel Grid.Column="1" Margin="10,0,0,0" Spacing="8" VerticalAlignment="Top">
+            <Panel>
+              <Button Classes="accent big" MinWidth="130" Command="{Binding ScanAllCommand}" IsVisible="{Binding !ScanAllCommand.IsRunning}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <PathIcon Data="{StaticResource IconPlay}" />
+                  <TextBlock Text="Scan all" />
+                </StackPanel>
+              </Button>
+              <Button Classes="big" MinWidth="130" Command="{Binding ScanAllCancelCommand}" IsVisible="{Binding ScanAllCommand.IsRunning}" Content="Cancel" />
+            </Panel>
+            <Button MinWidth="130" Command="{Binding CopyCommand}" ToolTip.Tip="Copy the table as tab-separated text.">
+              <StackPanel Orientation="Horizontal" Spacing="7" HorizontalAlignment="Center">
+                <PathIcon Data="{StaticResource IconCopy}" />
+                <TextBlock Text="Copy" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
+        </Grid>
+        <ProgressBar IsIndeterminate="True" IsVisible="{Binding ScanAllCommand.IsRunning}" />
+        <WrapPanel>
+          <CheckBox IsChecked="{Binding ProbeProtocols}" Content="Test TLS 1.0 – 1.3 support" VerticalAlignment="Center" />
+          <CheckBox Margin="18,0,0,0" IsChecked="{Binding CheckRevocation}" Content="Check revocation" VerticalAlignment="Center"
+                    ToolTip.Tip="Ask the CA's OCSP responder, or download its CRL, to check whether any certificate the server sends has been revoked. A stapled OCSP response is always checked." />
+        </WrapPanel>
+        <TextBlock Classes="muted" Text="{Binding Status}" IsVisible="{Binding Status, Converter={x:Static ObjectConverters.IsNotNull}}" />
+      </StackPanel>
+    </Border>
+
+    <ScrollViewer Grid.Row="2" Padding="0,0,8,28">
+      <Panel>
+        <Border Classes="card" Padding="28" IsVisible="{Binding !HasRows}" VerticalAlignment="Top">
+          <Grid ColumnDefinitions="Auto,*">
+            <Border Width="58" Height="58" CornerRadius="29" VerticalAlignment="Top" Margin="0,0,20,0" Background="{DynamicResource AccentSoftBrush}">
+              <PathIcon Data="{StaticResource IconServer}" Width="28" Height="28" Foreground="{DynamicResource AccentBrush}" />
+            </Border>
+            <StackPanel Grid.Column="1" Spacing="10">
+              <TextBlock Classes="h2" FontSize="18" Text="Enter your hosts and press Scan all" />
+              <TextBlock Classes="body" Text="Put one host per line, as host or host:port. Lines starting with # are comments. The list is saved for next time." />
+              <TextBlock Classes="body" Text="Hosts that couldn't be scanned are listed first, then the rest by days left until the certificate expires, soonest first." />
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <Border Classes="card" IsVisible="{Binding HasRows}" VerticalAlignment="Top">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="h2" Text="{Binding Summary}" IsVisible="{Binding Summary, Converter={x:Static ObjectConverters.IsNotNull}}" />
+            <Grid ColumnDefinitions="170,*,135,130,135" Margin="0,0,0,2">
+              <TextBlock Classes="overline" Text="TARGET" />
+              <TextBlock Grid.Column="1" Classes="overline" Text="RESULT" />
+              <TextBlock Grid.Column="2" Classes="overline" Text="EXPIRES" />
+              <TextBlock Grid.Column="3" Classes="overline" Text="CHAIN" />
+            </Grid>
+            <ItemsControl ItemsSource="{Binding Rows}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ScanListRowViewModel">
+                  <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,8">
+                    <Grid ColumnDefinitions="170,*,135,130,135">
+                      <TextBlock Text="{Binding Target}" Classes="mono" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                 Margin="0,0,10,0" Foreground="{DynamicResource TextPrimaryBrush}" ToolTip.Tip="{Binding Target}" />
+                      <Grid Grid.Column="1" ColumnDefinitions="Auto,*" Margin="0,0,10,0">
+                        <PathIcon Classes="sev" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                                  Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                                  Width="16" Height="16" Margin="0,0,10,0" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{Binding ResultText}" FontSize="12.5" TextWrapping="Wrap" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                      </Grid>
+                      <TextBlock Grid.Column="2" Text="{Binding ExpiresText}" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,10,0"
+                                 Foreground="{DynamicResource TextPrimaryBrush}" />
+                      <TextBlock Grid.Column="3" Text="{Binding ChainText}" FontSize="12.5" TextWrapping="Wrap" VerticalAlignment="Center"
+                                 Margin="0,0,10,0" Foreground="{DynamicResource TextPrimaryBrush}" />
+                      <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button Classes="subtle" Content="Open" FontSize="12" Padding="8,3" IsVisible="{Binding CanOpen}"
+                                Command="{Binding $parent[ItemsControl].((vm:ScanListViewModel)DataContext).OpenCommand}"
+                                CommandParameter="{Binding}" ToolTip.Tip="Show the full result on the Scan Website page" />
+                        <Button Classes="subtle" Content="Scan again" FontSize="12" Padding="8,3"
+                                Command="{Binding $parent[ItemsControl].((vm:ScanListViewModel)DataContext).RescanCommand}"
+                                CommandParameter="{Binding}" ToolTip.Tip="Scan this host again" />
+                      </StackPanel>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+      </Panel>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

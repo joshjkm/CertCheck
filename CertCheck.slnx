@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CertCheck.App/CertCheck.App.csproj" />
+    <Project Path="src/CertCheck.Core/CertCheck.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CertCheck.App.Tests/CertCheck.App.Tests.csproj" />
+    <Project Path="tests/CertCheck.Core.Tests/CertCheck.Core.Tests.csproj" />
+  </Folder>
+</Solution>

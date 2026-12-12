@@ -1,0 +1,147 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:vm="using:CertCheck.App.ViewModels">
+
+  <!-- Label and selectable value, the label in a fixed-width column. -->
+  <DataTemplate x:Key="DetailRowTemplate" x:DataType="vm:DetailRow">
+    <Grid ColumnDefinitions="168,*" Margin="0,3">
+      <TextBlock Text="{Binding Label}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,0,10,0" />
+      <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" FontSize="12" TextWrapping="Wrap"
+                           Foreground="{DynamicResource TextPrimaryBrush}" Classes.mono="{Binding Mono}" />
+    </Grid>
+  </DataTemplate>
+
+  <!-- A finding: severity icon, title and explanation. -->
+  <DataTemplate x:Key="FindingTemplate" x:DataType="vm:FindingViewModel">
+    <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,10">
+      <Grid ColumnDefinitions="Auto,*">
+        <PathIcon Classes="sev" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                  Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                  VerticalAlignment="Top" Margin="0,1,12,0" />
+        <StackPanel Grid.Column="1" Spacing="3">
+          <SelectableTextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="13.5" TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextPrimaryBrush}" />
+          <SelectableTextBlock Text="{Binding Detail}" Classes="body" />
+        </StackPanel>
+      </Grid>
+    </Border>
+  </DataTemplate>
+
+  <!-- Compact finding inside a card: severity icon and title only. -->
+  <DataTemplate x:Key="CompactFindingTemplate" x:DataType="vm:FindingViewModel">
+    <Grid ColumnDefinitions="Auto,*" Margin="0,2">
+      <PathIcon Classes="sev" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                Width="14" Height="14" VerticalAlignment="Top" Margin="0,1,8,0" />
+      <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="12.5" TextWrapping="Wrap"
+                 Foreground="{DynamicResource TextSecondaryBrush}" />
+    </Grid>
+  </DataTemplate>
+
+  <!-- Headline verdict banner at the top of a result: severity icon, headline and summary. -->
+  <DataTemplate x:Key="VerdictTemplate" x:DataType="vm:VerdictViewModel">
+    <Border Classes="sevPanel" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+            Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" Padding="20,16">
+      <Grid ColumnDefinitions="Auto,*">
+        <PathIcon Classes="sev" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                  Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                  Width="32" Height="32" Margin="0,0,16,0" VerticalAlignment="Center" />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+          <TextBlock Text="{Binding Headline}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"
+                     Foreground="{DynamicResource TextPrimaryBrush}" />
+          <TextBlock Text="{Binding Summary}" Classes="body" />
+        </StackPanel>
+      </Grid>
+    </Border>
+  </DataTemplate>
+
+  <!-- Revocation status line on a certificate card; the detail is shown as a tooltip. -->
+  <DataTemplate x:Key="RevocationLineTemplate" x:DataType="vm:RevocationLineViewModel">
+    <StackPanel Orientation="Horizontal" Spacing="6" Background="Transparent" ToolTip.Tip="{Binding Detail}">
+      <PathIcon Classes="sev" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                Width="13" Height="13" VerticalAlignment="Center" />
+      <TextBlock Classes="sevText" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                 Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                 Text="{Binding Text}" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+    </StackPanel>
+  </DataTemplate>
+
+  <!-- One certificate in a chain, with an "issued by" connector below it. -->
+  <DataTemplate x:Key="ChainItemTemplate" x:DataType="vm:ChainItemViewModel">
+    <StackPanel>
+      <Border Classes="card" Classes.missing="{Binding IsMissing}" Padding="0" ClipToBounds="True">
+        <Grid ColumnDefinitions="4,*">
+          <Border Classes="sevStrip" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                  Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" />
+          <StackPanel Grid.Column="1" Margin="16,13,16,12" Spacing="5">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Classes="overline" Text="{Binding RoleLabel}" VerticalAlignment="Center" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                <PathIcon Classes="sev" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                          Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                          Width="14" Height="14" />
+                <TextBlock Classes="sevText" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                           Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                           Text="{Binding StatusText}" FontSize="12" FontWeight="SemiBold" />
+              </StackPanel>
+            </Grid>
+            <SelectableTextBlock Text="{Binding Title}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"
+                                 Foreground="{DynamicResource TextPrimaryBrush}" />
+            <TextBlock Text="{Binding Subtitle}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding ValidityText}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}"
+                       IsVisible="{Binding ValidityText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+            <TextBlock Text="{Binding KeyText}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap"
+                       IsVisible="{Binding KeyText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+            <ContentControl Content="{Binding Revocation}" ContentTemplate="{StaticResource RevocationLineTemplate}"
+                            IsVisible="{Binding HasRevocation}" Margin="0,2,0,0" />
+            <ItemsControl ItemsSource="{Binding Badges}" Margin="0,4,0,0">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="x:String">
+                  <Border Classes="chip accent">
+                    <TextBlock Text="{Binding}" />
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <ItemsControl ItemsSource="{Binding Findings}" ItemTemplate="{StaticResource CompactFindingTemplate}"
+                          IsVisible="{Binding HasFindings}" />
+            <Expander Classes="details" IsVisible="{Binding HasDetails}" IsExpanded="{Binding IsExpanded}"
+                      HorizontalAlignment="Stretch" Margin="0,4,0,0">
+              <Expander.Header>
+                <TextBlock Text="Details" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+              </Expander.Header>
+              <ItemsControl ItemsSource="{Binding Details}" ItemTemplate="{StaticResource DetailRowTemplate}" Margin="0,6,0,0" />
+            </Expander>
+          </StackPanel>
+        </Grid>
+      </Border>
+      <StackPanel IsVisible="{Binding ShowConnector}" Orientation="Horizontal" Margin="26,0,0,0" Height="34">
+        <Border Width="2" Background="{DynamicResource BorderStrongBrush}" />
+        <PathIcon Data="{StaticResource IconArrowDown}" Width="14" Height="14" Margin="10,0,6,0"
+                  Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+        <TextBlock Text="issued by" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+      </StackPanel>
+    </StackPanel>
+  </DataTemplate>
+
+  <!-- DNS server picker: type a server or pick a recent one; left empty, the system resolver is used. -->
+  <DataTemplate x:Key="DnsServerTemplate" x:DataType="vm:DnsServerChoice">
+    <ComboBox IsEditable="True" HorizontalAlignment="Stretch" MinHeight="32"
+              ItemsSource="{Binding Recent}" Text="{Binding Text}" PlaceholderText="{Binding Placeholder}"
+              ToolTip.Tip="DNS server to query: an IP address (8.8.8.8), ip:port, [IPv6]:port or a host name. Leave empty to use the DNS servers configured on this computer. CertCheck sends the queries itself; the operating system's resolver and cache are not used." />
+  </DataTemplate>
+
+  <!-- Selectable option, e.g. a key type: title and description. -->
+  <DataTemplate x:Key="ChoiceTemplate" x:DataType="vm:ChoiceOption">
+    <StackPanel Spacing="1">
+      <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="13" />
+      <TextBlock Text="{Binding Description}" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" />
+    </StackPanel>
+  </DataTemplate>
+</ResourceDictionary>

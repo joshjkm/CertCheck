@@ -1,0 +1,291 @@
+using System.Net;
+using System.Net.Sockets;
+using CertCheck.Core.Tests.Infrastructure;
+using CertCheck.Core.Tls;
+
+namespace CertCheck.Core.Tests;
+
+/// <summary>Tests for <see cref="TlsScanner"/>: parsing scan targets and scanning TLS servers directly.</summary>
+public class TlsScannerTests
+{
+    /// <summary>The shared test PKI.</summary>
+    private static readonly StandardPki Pki = StandardPki.Instance;
+
+    /// <summary>
+    /// Scans <paramref name="target"/> with a 5-second timeout, sending <paramref name="sni"/> as the server name when
+    /// given and probing protocol versions only when <paramref name="probe"/> is true.
+    /// </summary>
+    private static Task<TlsScanResult> ScanAsync(string target, bool probe = false, string? sni = null) =>
+        new TlsScanner(Pki.TrustStore()).ScanAsync(new TlsScanRequest
+        {
+            Target = target,
+            ProbeProtocolVersions = probe,
+            ServerNameOverride = sni,
+            Timeout = TimeSpan.FromSeconds(5),
+        }, TestContext.Current.CancellationToken);
+
+    /// <summary>
+    /// Verifies that targets given as host names, host and port, URLs, IPv4 or IPv6 addresses or internationalized
+    /// names are parsed into a normalized host and a port, 443 by default.
+    /// </summary>
+    [Theory]
+    [InlineData("example.com", "example.com", 443)]
+    [InlineData("Example.COM:8443", "example.com", 8443)]
+    [InlineData("https://www.example.com/some/path?q=1", "www.example.com", 443)]
+    [InlineData("https://www.example.com:9443/", "www.example.com", 9443)]
+    [InlineData("www.example.com/path", "www.example.com", 443)]
+    [InlineData("10.0.0.5:636", "10.0.0.5", 636)]
+    [InlineData("[2001:db8::1]:8443", "2001:db8::1", 8443)]
+    [InlineData("2001:db8::1", "2001:db8::1", 443)]
+    [InlineData("https://[2001:db8::1]:8443/", "2001:db8::1", 8443)]
+    [InlineData("https://Example.com./", "example.com", 443)]
+    [InlineData("example.com.:8443", "example.com", 8443)]
+    [InlineData("Bücher.example:8443", "xn--bcher-kva.example", 8443)]
+    [InlineData("https://bücher.example/", "xn--bcher-kva.example", 443)]
+    [InlineData("_sip.example.com", "_sip.example.com", 443)]
+    public void ParseTarget_UnderstandsCommonFormats(string input, string host, int port) =>
+        Assert.Equal((host, port), TlsScanner.ParseTarget(input));
+
+    /// <summary>
+    /// Verifies that empty input, invalid ports, invalid host names and malformed or shorthand IP addresses throw
+    /// <see cref="TlsScanException"/>.
+    /// </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("example.com:0")]
+    [InlineData("example.com:99999")]
+    [InlineData("example.com:abc")]
+    [InlineData("not a host!")]
+    [InlineData("host:443:80")]
+    [InlineData("2001:db8::zz")]
+    [InlineData("12345")]
+    [InlineData("192.168.1")]
+    [InlineData("010.0.0.1")]
+    [InlineData("192.168.001.010:8443")]
+    public void ParseTarget_RejectsInvalidInput(string input) =>
+        Assert.Throws<TlsScanException>(() => TlsScanner.ParseTarget(input));
+
+    /// <summary>Verifies that the error for an invalid target says what is wrong with it.</summary>
+    [Theory]
+    [InlineData("host:443:80", "more than one port")]
+    [InlineData("not a host!", "aren't allowed")]
+    [InlineData("2001:db8::zz", "not a valid IPv6 address")]
+    [InlineData("192.168.1", "not a valid IP address")]
+    [InlineData("010.0.0.1", "not a valid IP address")]
+    public void ParseTarget_ExplainsWhatIsWrong(string input, string expected) =>
+        Assert.Contains(expected, Assert.Throws<TlsScanException>(() => TlsScanner.ParseTarget(input)).Message);
+
+    /// <summary>
+    /// Verifies that a correctly configured server passes every check, with its chain, connection details and supported
+    /// protocols reported.
+    /// </summary>
+    [Fact]
+    public async Task CorrectlyConfiguredServer_PassesAllChecks()
+    {
+        using var server = new TestTlsServer(Pki.Leaf, [Pki.Intermediate]);
+
+        var result = await ScanAsync(server.Target, probe: true);
+
+        Assert.Equal(2, result.ServedCertificates.Count);
+        Assert.Equal(Pki.Leaf.Sha256, result.ServedCertificates[0].Sha256Fingerprint);
+        Assert.True(result.Analysis.IsComplete);
+        Assert.True(result.Analysis.IsTrusted);
+        Assert.True(result.Analysis.OpenSslVerified);
+        Assert.Contains(result.Analysis.Findings, f => f.Code == FindingCode.HostnameMatch);
+        Assert.DoesNotContain(result.AllFindings, f => f.Severity == Severity.Error);
+        Assert.StartsWith("TLSv1.", result.Protocol);
+        Assert.False(string.IsNullOrEmpty(result.Cipher));
+        Assert.Equal("127.0.0.1", result.RemoteAddress);
+        Assert.Contains(result.Protocols, p => p is { Name: "TLS 1.3", State: ProtocolState.Supported });
+        Assert.Contains(result.Protocols, p => p is { Name: "TLS 1.2", State: ProtocolState.Supported });
+        Assert.Contains(result.ConnectionFindings, f => f.Code == FindingCode.ModernProtocolSupported);
+    }
+
+    /// <summary>
+    /// Verifies that a server that doesn't send its intermediate is an error, with the AIA URL the intermediate can be
+    /// downloaded from.
+    /// </summary>
+    [Fact]
+    public async Task ServerMissingIntermediate_IsAnError()
+    {
+        using var server = new TestTlsServer(Pki.Leaf, []);
+
+        var result = await ScanAsync(server.Target);
+
+        Assert.Single(result.ServedCertificates);
+        var missing = Assert.Single(result.Analysis.Findings, f => f.Code == FindingCode.MissingIntermediate);
+        Assert.Equal(Severity.Error, missing.Severity);
+        Assert.Contains("does not send", missing.Title);
+        Assert.Equal(["http://aia.test.invalid/issuing.crt"], result.Analysis.Missing!.CaIssuerUrls);
+    }
+
+    /// <summary>
+    /// Verifies that a server that sends the root, with its chain out of order, is reported for both while the chain is
+    /// still trusted.
+    /// </summary>
+    [Fact]
+    public async Task ServerSendingRootAndWrongOrder_IsReported()
+    {
+        using var server = new TestTlsServer(Pki.Leaf, [Pki.Root, Pki.Intermediate]);
+
+        var result = await ScanAsync(server.Target);
+
+        Assert.Equal(3, result.ServedCertificates.Count);
+        Assert.Contains(result.Analysis.Findings, f => f.Code == FindingCode.OrderIncorrect);
+        Assert.Contains(result.Analysis.Findings, f => f.Code == FindingCode.RootIncluded);
+        Assert.True(result.Analysis.IsTrusted);
+    }
+
+    /// <summary>Verifies that the certificate is checked against the server name sent in SNI.</summary>
+    [Fact]
+    public async Task HostNameMismatch_IsDetectedUsingSni()
+    {
+        using var server = new TestTlsServer(Pki.Leaf, [Pki.Intermediate]);
+
+        var good = await ScanAsync(server.Target, sni: "www.example.test");
+        var bad = await ScanAsync(server.Target, sni: "intranet.example.org");
+
+        Assert.Equal("www.example.test", good.ServerName);
+        Assert.Contains(good.Analysis.Findings, f => f.Code == FindingCode.HostnameMatch);
+        Assert.Contains(bad.Analysis.Findings, f => f.Code == FindingCode.HostnameMismatch && f.Severity == Severity.Error);
+    }
+
+    /// <summary>
+    /// Verifies that an internationalized server name is trimmed, then sent and matched in its punycode form.
+    /// </summary>
+    [Fact]
+    public async Task InternationalisedServerName_IsSentAndMatchedAsPunycode()
+    {
+        var idnLeaf = TestPki.Leaf(Pki.Intermediate, "xn--mnchen-3ya.de", ["xn--mnchen-3ya.de"], rsa: false);
+        using var server = new TestTlsServer(idnLeaf, [Pki.Intermediate]);
+
+        var result = await ScanAsync(server.Target, sni: " münchen.de. ");
+
+        Assert.Equal("xn--mnchen-3ya.de", result.ServerName);
+        Assert.Contains(result.Analysis.Findings, f => f.Code == FindingCode.HostnameMatch);
+        Assert.DoesNotContain(result.Analysis.Findings, f => f.Code == FindingCode.HostnameMismatch);
+    }
+
+    /// <summary>Verifies that a server limited to TLS 1.2 is reported as not supporting TLS 1.3.</summary>
+    [Fact]
+    public async Task Tls12OnlyServer_ReportsMissingTls13()
+    {
+        using var server = new TestTlsServer(Pki.Leaf, [Pki.Intermediate], maxVersion: Interop.LibSsl.TLS1_2_VERSION);
+
+        var result = await ScanAsync(server.Target, probe: true);
+
+        Assert.Equal("TLSv1.2", result.Protocol);
+        Assert.Contains(result.Protocols, p => p is { Name: "TLS 1.3", State: ProtocolState.NotSupported });
+        Assert.Contains(result.ConnectionFindings, f => f.Code == FindingCode.Tls13NotSupported);
+    }
+
+    /// <summary>
+    /// Verifies that a server that supports only TLS 1.0 is still inspected, with an error for supporting only legacy
+    /// protocols.
+    /// </summary>
+    [Fact]
+    public async Task LegacyOnlyServer_IsStillInspectedAndFlagged()
+    {
+        using var server = new TestTlsServer(Pki.Leaf, [Pki.Intermediate],
+            minVersion: Interop.LibSsl.TLS1_VERSION, maxVersion: Interop.LibSsl.TLS1_VERSION);
+
+        var result = await ScanAsync(server.Target);
+
+        Assert.Equal("TLSv1", result.Protocol);
+        Assert.Equal(2, result.ServedCertificates.Count);
+        Assert.Contains(result.ConnectionFindings, f => f.Code == FindingCode.LegacyOnly && f.Severity == Severity.Error);
+    }
+
+    /// <summary>
+    /// Verifies that scanning a closed port throws <see cref="TlsScanException"/> saying that the connection failed.
+    /// </summary>
+    [Fact]
+    public async Task ClosedPort_ThrowsFriendlyError()
+    {
+        int port;
+        using (var probe = new TcpListener(IPAddress.Loopback, 0))
+        {
+            probe.Start();
+            port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        }
+
+        var ex = await Assert.ThrowsAsync<TlsScanException>(() => ScanAsync($"127.0.0.1:{port}"));
+
+        Assert.Contains("failed", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Verifies that scanning a closed port fails with the connect failed kind.</summary>
+    [Fact]
+    public async Task ScanAsync_ClosedPort_FailsWithConnectFailedKind()
+    {
+        int port;
+        using (var probe = new TcpListener(IPAddress.Loopback, 0))
+        {
+            probe.Start();
+            port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        }
+
+        var ex = await Assert.ThrowsAsync<TlsScanException>(() => ScanAsync($"127.0.0.1:{port}"));
+
+        Assert.Equal(TlsFailureKind.ConnectFailed, ex.Kind);
+    }
+
+    /// <summary>Verifies that scanning a server that doesn't speak TLS fails with the handshake failed kind.</summary>
+    [Fact]
+    public async Task ScanAsync_PlainTcpServer_FailsWithHandshakeFailedKind()
+    {
+        using var server = new PlainTcpServer();
+
+        var ex = await Assert.ThrowsAsync<TlsScanException>(() => ScanAsync(server.Target));
+
+        Assert.Equal(TlsFailureKind.HandshakeFailed, ex.Kind);
+    }
+
+    /// <summary>Verifies that an invalid target fails with the other kind.</summary>
+    [Fact]
+    public async Task ScanAsync_InvalidTarget_KindIsOther()
+    {
+        var ex = await Assert.ThrowsAsync<TlsScanException>(() => ScanAsync(""));
+
+        Assert.Equal(TlsFailureKind.Other, ex.Kind);
+    }
+
+    /// <summary>Verifies that the error for a plain HTTP port says that it doesn't speak TLS.</summary>
+    [Fact]
+    public async Task PlainHttpPort_IsExplained()
+    {
+        using var server = new PlainTcpServer();
+
+        var ex = await Assert.ThrowsAsync<TlsScanException>(() => ScanAsync(server.Target));
+
+        Assert.Contains("TLS", ex.Message);
+    }
+
+    /// <summary>Verifies that cancelling stops a stalled handshake promptly, without waiting for the timeout.</summary>
+    [Fact]
+    public async Task Cancellation_StopsAStalledHandshakePromptly()
+    {
+        // A server that accepts the TCP connection but never answers the TLS ClientHello.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        var started = System.Diagnostics.Stopwatch.StartNew();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new TlsScanner(Pki.TrustStore()).ScanAsync(
+            new TlsScanRequest { Target = $"127.0.0.1:{port}", ProbeProtocolVersions = false, Timeout = TimeSpan.FromSeconds(30) }, cts.Token));
+
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), $"Cancellation took {started.Elapsed}");
+    }
+
+    /// <summary>
+    /// Verifies that a host name that doesn't resolve throws <see cref="TlsScanException"/> saying so.
+    /// </summary>
+    [Fact]
+    public async Task UnresolvableHost_ThrowsFriendlyError()
+    {
+        var ex = await Assert.ThrowsAsync<TlsScanException>(() => ScanAsync("no-such-host.invalid"));
+
+        Assert.Contains("resolve", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+}

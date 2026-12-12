@@ -1,0 +1,255 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:CertCheck.App.ViewModels"
+             x:Class="CertCheck.App.Views.EmailView"
+             x:DataType="vm:EmailViewModel">
+  <UserControl.Resources>
+    <!-- One email check: MX, SPF, DMARC, DKIM, MTA-STS, TLS-RPT, DNSSEC or DANE. -->
+    <DataTemplate x:Key="EmailSectionTemplate" x:DataType="vm:EmailSectionViewModel">
+      <Border Classes="card" Padding="0" ClipToBounds="True">
+        <Grid ColumnDefinitions="4,*">
+          <Border Classes="sevStrip" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                  Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" />
+          <StackPanel Grid.Column="1" Margin="16,13,16,14" Spacing="7">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="1">
+                <TextBlock Text="{Binding Title}" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                <TextBlock Classes="muted" Text="{Binding Purpose}" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Top" Margin="10,2,0,0">
+                <PathIcon Classes="sev" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                          Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" Width="14" Height="14" />
+                <TextBlock Classes="sevText" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                           Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                           Text="{Binding Summary}" FontSize="12.5" FontWeight="SemiBold" />
+              </StackPanel>
+            </Grid>
+            <SelectableTextBlock Classes="mono" Text="{Binding QueriedName}" FontSize="11.5" TextWrapping="Wrap"
+                                 Foreground="{DynamicResource TextMutedBrush}" />
+            <Border Classes="inset" Padding="10,8" IsVisible="{Binding HasRecords}">
+              <ItemsControl ItemsSource="{Binding Records}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="x:String">
+                    <SelectableTextBlock Classes="mono" Text="{Binding}" TextWrapping="Wrap" Margin="0,1"
+                                         Foreground="{DynamicResource TextPrimaryBrush}" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </Border>
+            <ItemsControl ItemsSource="{Binding Details}" ItemTemplate="{StaticResource DetailRowTemplate}" IsVisible="{Binding HasDetails}" />
+            <Expander Classes="details" IsVisible="{Binding HasTree}" HorizontalAlignment="Stretch">
+              <Expander.Header>
+                <TextBlock Text="Include tree" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+              </Expander.Header>
+              <Border Classes="inset" Padding="10,8" Margin="0,6,0,0">
+                <SelectableTextBlock Classes="mono" Text="{Binding TreeText}" TextWrapping="Wrap" FontSize="11.5"
+                                     Foreground="{DynamicResource TextSecondaryBrush}" />
+              </Border>
+            </Expander>
+            <ItemsControl ItemsSource="{Binding Findings}" ItemTemplate="{StaticResource CompactFindingTemplate}" IsVisible="{Binding HasFindings}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </DataTemplate>
+
+
+    <!-- One mail server (MX host) of the Mail server TLS section. -->
+    <DataTemplate x:Key="MailHostTemplate" x:DataType="vm:MailHostViewModel">
+      <Border Classes="card" Padding="0" ClipToBounds="True">
+        <Grid ColumnDefinitions="4,*">
+          <Border Classes="sevStrip" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                  Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}" />
+          <StackPanel Grid.Column="1" Margin="16,13,16,14" Spacing="7">
+            <Grid ColumnDefinitions="*,Auto">
+              <SelectableTextBlock Text="{Binding Host}" Classes="mono" FontSize="14" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+              <TextBlock Grid.Column="1" Classes="muted" Text="{Binding ModeText}" Margin="10,0,0,0" VerticalAlignment="Center" />
+            </Grid>
+            <TextBlock Classes="muted" Text="{Binding DaneText}" IsVisible="{Binding HasDane}" TextWrapping="Wrap" />
+            <ItemsControl ItemsSource="{Binding Rows}">
+              <ItemsControl.DataTemplates>
+                <!-- One address on one port: severity icon and result on one line; the SMTP greeting as tooltip. -->
+                <DataTemplate x:DataType="vm:MailAddressRowViewModel">
+                  <Grid ColumnDefinitions="Auto,*" Margin="0,2" Background="Transparent" ToolTip.Tip="{Binding BannerTip}">
+                    <PathIcon Classes="sev" Classes.ok="{Binding IsOk}" Classes.info="{Binding IsInfo}"
+                              Classes.warning="{Binding IsWarning}" Classes.error="{Binding IsError}"
+                              Width="13" Height="13" Margin="0,3,8,0" VerticalAlignment="Top" />
+                    <SelectableTextBlock Grid.Column="1" Classes="mono" Text="{Binding Text}" TextWrapping="Wrap" FontSize="12"
+                                         Foreground="{DynamicResource TextPrimaryBrush}" />
+                  </Grid>
+                </DataTemplate>
+                <!-- A port that no address of the host accepted. -->
+                <DataTemplate x:DataType="vm:MailPortClosedRowViewModel">
+                  <Grid ColumnDefinitions="Auto,*" Margin="0,2">
+                    <PathIcon Classes="sev info" Width="13" Height="13" Margin="0,3,8,0" VerticalAlignment="Top" />
+                    <SelectableTextBlock Grid.Column="1" Classes="mono" Text="{Binding Text}" TextWrapping="Wrap" FontSize="12"
+                                         Foreground="{DynamicResource TextSecondaryBrush}" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.DataTemplates>
+            </ItemsControl>
+            <ItemsControl ItemsSource="{Binding Findings}" ItemTemplate="{StaticResource CompactFindingTemplate}" IsVisible="{Binding HasFindings}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </DataTemplate>
+  </UserControl.Resources>
+
+  <Grid RowDefinitions="Auto,Auto,*" Margin="30,26,30,0">
+    <StackPanel Spacing="5" Margin="0,0,0,20">
+      <TextBlock Classes="h1" Text="Email" />
+      <TextBlock Classes="subtitle" MaxWidth="980" HorizontalAlignment="Left"
+                 Text="Checks the DNS records that deliver a domain's mail and protect it from spoofing (MX, SPF, DMARC, DKIM, MTA-STS and TLS reporting), DNSSEC and DANE, and connects to each mail server on port 25 to check its STARTTLS support, its certificate and its TLSA records. DNS queries are sent by CertCheck itself, to this computer's DNS servers or to the server you choose." />
+    </StackPanel>
+
+    <Border Grid.Row="1" Classes="card" Margin="0,0,8,14">
+      <StackPanel Spacing="12">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBox Classes="big" Text="{Binding Domain}" PlaceholderText="example.com   ·   someone@example.com">
+            <TextBox.InnerLeftContent>
+              <PathIcon Data="{StaticResource IconEmail}" Width="18" Height="18" Margin="12,0,0,0"
+                        Foreground="{DynamicResource TextMutedBrush}" />
+            </TextBox.InnerLeftContent>
+            <TextBox.KeyBindings>
+              <KeyBinding Gesture="Enter" Command="{Binding CheckCommand}" />
+            </TextBox.KeyBindings>
+          </TextBox>
+          <Panel Grid.Column="1" Margin="10,0,0,0">
+            <Button Classes="accent big" MinWidth="120" Command="{Binding CheckCommand}" IsVisible="{Binding !CheckCommand.IsRunning}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <PathIcon Data="{StaticResource IconPlay}" />
+                <TextBlock Text="Check" />
+              </StackPanel>
+            </Button>
+            <Button Classes="big" MinWidth="120" Command="{Binding CheckCancelCommand}" IsVisible="{Binding CheckCommand.IsRunning}" Content="Cancel" />
+          </Panel>
+        </Grid>
+        <ProgressBar IsIndeterminate="True" IsVisible="{Binding CheckCommand.IsRunning}" />
+        <Grid ColumnDefinitions="3*,14,2*,18,Auto">
+          <StackPanel>
+            <TextBlock Classes="label" Text="DKIM selectors (optional)" />
+            <TextBox Text="{Binding Selectors}" PlaceholderText="selector1, google, s1 (common selectors are tried when empty)"
+                     ToolTip.Tip="The s= value in a message's DKIM-Signature header. Selectors can't be listed from DNS, so without one CertCheck tries the names common mail services use." />
+          </StackPanel>
+          <StackPanel Grid.Column="2">
+            <TextBlock Classes="label" Text="DNS server" />
+            <ContentControl Content="{Binding DnsServer}" ContentTemplate="{StaticResource DnsServerTemplate}" />
+          </StackPanel>
+          <StackPanel Grid.Column="4" VerticalAlignment="Bottom" Margin="0,0,0,4">
+            <CheckBox IsChecked="{Binding FetchMtaStsPolicy}" Content="Download MTA-STS policy"
+                      ToolTip.Tip="When the domain has an MTA-STS record, download its policy from https://mta-sts.&lt;domain&gt;/.well-known/mta-sts.txt and check the certificate and the listed mail servers." />
+            <CheckBox IsChecked="{Binding CheckMailServerTls}" Content="Check mail server TLS (port 25)"
+                      ToolTip.Tip="Connects to each mail server on port 25 and upgrades the connection with STARTTLS to check its certificate. No mail is sent. Some networks block port 25; the check then reports that it could not connect." />
+            <CheckBox IsChecked="{Binding CheckSubmissionPorts}" Content="Check submission ports (587, 465)"
+                      ToolTip.Tip="Also connects to each mail server on port 587 (STARTTLS) and 465 (TLS from the first byte), the ports mail clients send through, and checks the certificate there. Useful when port 25 is blocked on this network, and to check what clients see. No mail is sent." />
+          </StackPanel>
+        </Grid>
+        <Border Classes="sevPanel error" Padding="12,10" IsVisible="{Binding ErrorMessage, Converter={x:Static ObjectConverters.IsNotNull}}">
+          <Grid ColumnDefinitions="Auto,*">
+            <PathIcon Classes="sev error" Margin="0,0,10,0" VerticalAlignment="Top" />
+            <SelectableTextBlock Grid.Column="1" Classes="body" Text="{Binding ErrorMessage}" />
+          </Grid>
+        </Border>
+        <TextBlock Classes="muted" Text="{Binding Status}" IsVisible="{Binding Status, Converter={x:Static ObjectConverters.IsNotNull}}" />
+      </StackPanel>
+    </Border>
+
+    <ScrollViewer Grid.Row="2" Padding="0,0,8,28">
+      <Panel>
+        <Border Classes="card" Padding="28" IsVisible="{Binding !HasResult}" VerticalAlignment="Top">
+          <Grid ColumnDefinitions="Auto,*">
+            <Border Width="58" Height="58" CornerRadius="29" VerticalAlignment="Top" Margin="0,0,20,0" Background="{DynamicResource AccentSoftBrush}">
+              <PathIcon Data="{StaticResource IconEmail}" Width="28" Height="28" Foreground="{DynamicResource AccentBrush}" />
+            </Border>
+            <StackPanel Grid.Column="1" Spacing="10">
+              <TextBlock Classes="h2" FontSize="18" Text="Enter a domain and press Check" />
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="MX: every mail server resolves, no aliases or IP addresses, null MX for domains without mail" />
+              </Grid>
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="SPF: syntax, a single record, the 10-lookup limit across all includes, and the final all" />
+              </Grid>
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="DMARC: policy (including one inherited from the organizational domain), reporting, and authorization of external report addresses" />
+              </Grid>
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="DKIM: keys for your selectors (or common ones), key size measured by OpenSSL, revoked and test-mode keys" />
+              </Grid>
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="MTA-STS and TLS-RPT: the policy is downloaded over HTTPS, its certificate checked and its mx: list compared with the MX records" />
+              </Grid>
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev ok" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="Mail server TLS: every mail server address on port 25 must offer STARTTLS and present a trusted, unexpired certificate for its name; how serious a problem is depends on the MTA-STS mode" />
+              </Grid>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <StackPanel Spacing="14" IsVisible="{Binding HasResult}">
+          <Grid ColumnDefinitions="*,Auto">
+            <ContentControl Content="{Binding Verdict}" ContentTemplate="{StaticResource VerdictTemplate}" />
+            <Button Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" Command="{Binding CopyReportCommand}"
+                    ToolTip.Tip="Copy the whole report as text for a ticket or e-mail.">
+              <StackPanel Orientation="Horizontal" Spacing="7">
+                <PathIcon Data="{StaticResource IconCopy}" />
+                <TextBlock Text="Copy report" />
+              </StackPanel>
+            </Button>
+          </Grid>
+
+          <Grid ColumnDefinitions="*,16,*">
+            <ItemsControl ItemsSource="{Binding LeftSections}" ItemTemplate="{StaticResource EmailSectionTemplate}" VerticalAlignment="Top">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Spacing="14" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+            </ItemsControl>
+            <ItemsControl Grid.Column="2" ItemsSource="{Binding RightSections}" ItemTemplate="{StaticResource EmailSectionTemplate}" VerticalAlignment="Top">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Spacing="14" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+            </ItemsControl>
+          </Grid>
+
+          <StackPanel Spacing="10" IsVisible="{Binding HasMailTls}">
+            <StackPanel Spacing="1" Margin="2,2,0,0">
+              <TextBlock Classes="h2" Text="Mail server TLS" />
+              <TextBlock Classes="muted" TextWrapping="Wrap"
+                         Text="Every address of every MX host, checked on port 25 with STARTTLS and, when ticked, on the submission ports 587 (STARTTLS) and 465 (TLS). No mail is sent." />
+            </StackPanel>
+            <Border Classes="sevPanel warning" Padding="14,12" IsVisible="{Binding MailTlsNote, Converter={x:Static ObjectConverters.IsNotNull}}">
+              <Grid ColumnDefinitions="Auto,*">
+                <PathIcon Classes="sev warning" Margin="0,0,10,0" VerticalAlignment="Top" />
+                <SelectableTextBlock Grid.Column="1" Classes="body" Text="{Binding MailTlsNote}" TextWrapping="Wrap" />
+              </Grid>
+            </Border>
+            <ItemsControl ItemsSource="{Binding PortNotes}" ItemTemplate="{StaticResource CompactFindingTemplate}" IsVisible="{Binding HasPortNotes}" />
+            <ItemsControl ItemsSource="{Binding MailHosts}" ItemTemplate="{StaticResource MailHostTemplate}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Spacing="10" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+            </ItemsControl>
+          </StackPanel>
+
+          <Border Classes="card">
+            <StackPanel Spacing="4">
+              <TextBlock Classes="h2" Text="All findings" />
+              <ItemsControl ItemsSource="{Binding Findings}" ItemTemplate="{StaticResource FindingTemplate}" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Panel>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

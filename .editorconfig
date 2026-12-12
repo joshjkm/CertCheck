@@ -1,0 +1,5 @@
+root = true
+
+# LF line endings everywhere, so editors on Windows don't write CRLF (see .gitattributes).
+[*]
+end_of_line = lf

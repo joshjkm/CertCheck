@@ -1,0 +1,312 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:CertCheck.App.ViewModels"
+             x:Class="CertCheck.App.Views.GenerateView"
+             x:DataType="vm:GenerateViewModel">
+  <Grid RowDefinitions="Auto,*" Margin="30,26,30,0">
+    <StackPanel Spacing="5" Margin="0,0,0,20">
+      <TextBlock Classes="h1" Text="Create a private key &amp; CSR" />
+      <TextBlock Classes="subtitle" MaxWidth="980" HorizontalAlignment="Left"
+                 Text="Generates a new key pair and certificate signing request for a web server certificate. List every host name the certificate must cover; they become Subject Alternative Names (SANs)." />
+    </StackPanel>
+
+    <Grid Grid.Row="1" ColumnDefinitions="6*,22,5*">
+      <!-- ===== Form ===== -->
+      <ScrollViewer Padding="0,0,8,28">
+        <StackPanel Spacing="14">
+          <Border Classes="card">
+            <StackPanel Spacing="12">
+              <Grid ColumnDefinitions="Auto,*">
+                <Border Classes="stepBadge" Margin="0,1,10,0"><TextBlock Classes="step" Text="1" /></Border>
+                <TextBlock Grid.Column="1" Classes="h2" Text="Host names" VerticalAlignment="Center" />
+              </Grid>
+              <StackPanel>
+                <TextBlock Classes="label" Text="Common name (primary host name)" />
+                <TextBox Text="{Binding CommonName}" PlaceholderText="www.example.com" />
+              </StackPanel>
+              <StackPanel>
+                <TextBlock Classes="label" Text="Additional names (Subject Alternative Names)" />
+                <TextBox Height="104" AcceptsReturn="True" TextWrapping="NoWrap" VerticalContentAlignment="Top"
+                         Text="{Binding SubjectAlternativeNames}"
+                         PlaceholderText="example.com&#10;api.example.com&#10;*.apps.example.com&#10;10.20.30.40" />
+                <TextBlock Classes="muted" Margin="0,5,0,0"
+                           Text="One per line (commas or spaces also work). Wildcards like *.example.com and IP addresses are allowed." />
+              </StackPanel>
+              <CheckBox IsChecked="{Binding IncludeCommonName}"
+                        Content="Also include the common name as a SAN (recommended; browsers only check SANs)" />
+              <StackPanel Spacing="6">
+                <TextBlock Classes="label" Text="Names that will be in the request" />
+                <ItemsControl ItemsSource="{Binding SanPreview}">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                      <WrapPanel />
+                    </ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                      <Border Classes="chip accent">
+                        <TextBlock Text="{Binding}" FontFamily="{StaticResource MonoFont}" />
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <Border Classes="card">
+            <StackPanel Spacing="12">
+              <Grid ColumnDefinitions="Auto,*">
+                <Border Classes="stepBadge" Margin="0,1,10,0" VerticalAlignment="Top"><TextBlock Classes="step" Text="2" /></Border>
+                <StackPanel Grid.Column="1" Spacing="1">
+                  <TextBlock Classes="h2" Text="Organization (optional)" />
+                  <TextBlock Classes="muted" Text="Ignored for domain-validated certificates; OV/EV certificates require it to match your organization's records. Remembered for next time." />
+                </StackPanel>
+              </Grid>
+              <Grid ColumnDefinitions="*,14,*" RowDefinitions="Auto,12,Auto,12,Auto">
+                <StackPanel>
+                  <TextBlock Classes="label" Text="Organization (O)" />
+                  <TextBox Text="{Binding Organization}" PlaceholderText="My Organization Example" />
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Classes="label" Text="Department (OU)" />
+                  <TextBox Text="{Binding OrganizationalUnit}" PlaceholderText="Information Technology" />
+                </StackPanel>
+                <StackPanel Grid.Row="2">
+                  <TextBlock Classes="label" Text="City / locality (L)" />
+                  <TextBox Text="{Binding Locality}" PlaceholderText="San Francisco" />
+                </StackPanel>
+                <StackPanel Grid.Row="2" Grid.Column="2">
+                  <TextBlock Classes="label" Text="State / province (ST)" />
+                  <TextBox Text="{Binding State}" PlaceholderText="California" />
+                </StackPanel>
+                <StackPanel Grid.Row="4">
+                  <TextBlock Classes="label" Text="Country (C, two letters)" />
+                  <TextBox Text="{Binding Country}" PlaceholderText="US" MaxLength="2" />
+                </StackPanel>
+                <StackPanel Grid.Row="4" Grid.Column="2">
+                  <TextBlock Classes="label" Text="Contact e-mail" />
+                  <TextBox Text="{Binding Email}" PlaceholderText="Optional" />
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <Border Classes="card">
+            <StackPanel Spacing="12">
+              <Grid ColumnDefinitions="Auto,*">
+                <Border Classes="stepBadge" Margin="0,1,10,0"><TextBlock Classes="step" Text="3" /></Border>
+                <TextBlock Grid.Column="1" Classes="h2" Text="Private key" VerticalAlignment="Center" />
+              </Grid>
+              <ListBox x:Name="KeyTypeList" ItemsSource="{Binding KeyTypes}" SelectedItem="{Binding SelectedKeyType}"
+                       ItemTemplate="{StaticResource ChoiceTemplate}" Background="Transparent">
+                <ListBox.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <UniformGrid Columns="2" />
+                  </ItemsPanelTemplate>
+                </ListBox.ItemsPanel>
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem">
+                    <Setter Property="Margin" Value="0,0,8,8" />
+                    <Setter Property="Padding" Value="12,9" />
+                    <Setter Property="BorderThickness" Value="1" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+                    <Setter Property="CornerRadius" Value="8" />
+                  </Style>
+                  <Style Selector="ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+                    <Setter Property="CornerRadius" Value="8" />
+                  </Style>
+                  <Style Selector="ListBoxItem:selected">
+                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                  </Style>
+                  <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+                    <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                  </Style>
+                </ListBox.Styles>
+              </ListBox>
+              <CheckBox IsChecked="{Binding EncryptKey}" Content="Protect the private key file with a passphrase (AES-256)" />
+              <Grid ColumnDefinitions="*,14,*" IsVisible="{Binding EncryptKey}">
+                <StackPanel>
+                  <TextBlock Classes="label" Text="Passphrase" />
+                  <TextBox PasswordChar="●" Text="{Binding KeyPassphrase}" />
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Classes="label" Text="Confirm passphrase" />
+                  <TextBox PasswordChar="●" Text="{Binding KeyPassphraseConfirm}" />
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <Border Classes="card">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="Auto,*">
+                <Border Classes="stepBadge" Margin="0,1,10,0"><TextBlock Classes="step" Text="4" /></Border>
+                <TextBlock Grid.Column="1" Classes="h2" Text="Save to" VerticalAlignment="Center" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBox Text="{Binding OutputFolder}" />
+                <Button Grid.Column="1" Margin="8,0,0,0" Command="{Binding BrowseFolderCommand}" Content="Browse…" />
+              </Grid>
+              <Border Classes="inset" Padding="12,10">
+                <StackPanel Spacing="3">
+                  <TextBlock FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Text="Files will be written to" />
+                  <SelectableTextBlock Classes="mono" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding FolderPreview}" TextWrapping="Wrap" />
+                  <SelectableTextBlock Classes="mono" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding FileNamePreview}" TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </Border>
+
+          <Border Classes="sevPanel warning" Padding="14,12" IsVisible="{Binding ShowValidation}">
+            <ItemsControl ItemsSource="{Binding ValidationErrors}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="x:String">
+                  <Grid ColumnDefinitions="Auto,*" Margin="0,2">
+                    <PathIcon Classes="sev warning" Width="14" Height="14" Margin="0,2,8,0" VerticalAlignment="Top" />
+                    <TextBlock Grid.Column="1" Classes="body" Text="{Binding}" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </Border>
+
+          <Grid ColumnDefinitions="Auto,*">
+            <Button Classes="accent big" Command="{Binding GenerateCommand}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <PathIcon Data="{StaticResource IconKey}" />
+                <TextBlock Text="Generate key &amp; CSR" />
+              </StackPanel>
+            </Button>
+            <ProgressBar Grid.Column="1" Margin="14,0,0,0" Width="90" HorizontalAlignment="Left"
+                         IsIndeterminate="True" IsVisible="{Binding IsGenerating}" />
+          </Grid>
+          <Border Classes="sevPanel error" Padding="12,10" IsVisible="{Binding ErrorMessage, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <SelectableTextBlock Classes="body" Text="{Binding ErrorMessage}" />
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- ===== Result ===== -->
+      <ScrollViewer Grid.Column="2" Padding="0,0,8,28">
+        <Panel>
+          <Border Classes="card" Padding="26" IsVisible="{Binding !HasResult}" VerticalAlignment="Top">
+            <StackPanel Spacing="14">
+              <Border Width="58" Height="58" CornerRadius="29" HorizontalAlignment="Left" Background="{DynamicResource AccentSoftBrush}">
+                <PathIcon Data="{StaticResource IconKey}" Width="26" Height="26" Foreground="{DynamicResource AccentBrush}" />
+              </Border>
+              <TextBlock Classes="h2" FontSize="18" Text="What you'll get" />
+              <TextBlock Classes="body" Text="Four files with one shared, date-stamped name, saved directly in the chosen folder:" />
+              <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="Auto,*">
+                  <PathIcon Data="{StaticResource IconLock}" Width="16" Height="16" Margin="0,2,10,0" VerticalAlignment="Top" Foreground="{DynamicResource WarningBrush}" />
+                  <StackPanel Grid.Column="1">
+                    <TextBlock Classes="mono" Text=".key" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                    <TextBlock Classes="body" Text="The private key. Keep it secret and never e-mail it." />
+                  </StackPanel>
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*">
+                  <PathIcon Data="{StaticResource IconFile}" Width="16" Height="16" Margin="0,2,10,0" VerticalAlignment="Top" Foreground="{DynamicResource AccentBrush}" />
+                  <StackPanel Grid.Column="1">
+                    <TextBlock Classes="mono" Text=".csr" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                    <TextBlock Classes="body" Text="The certificate signing request to submit to your CA." />
+                  </StackPanel>
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*">
+                  <PathIcon Data="{StaticResource IconFile}" Width="16" Height="16" Margin="0,2,10,0" VerticalAlignment="Top" Foreground="{DynamicResource TextMutedBrush}" />
+                  <StackPanel Grid.Column="1">
+                    <TextBlock Classes="mono" Text=".cnf" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                    <TextBlock Classes="body" Text="The equivalent OpenSSL configuration, for auditing or re-creating the request." />
+                  </StackPanel>
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*">
+                  <PathIcon Data="{StaticResource IconFile}" Width="16" Height="16" Margin="0,2,10,0" VerticalAlignment="Top" Foreground="{DynamicResource TextMutedBrush}" />
+                  <StackPanel Grid.Column="1">
+                    <TextBlock Classes="mono" Text=".txt" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                    <TextBlock Classes="body" Text="A readable summary with the next steps." />
+                  </StackPanel>
+                </Grid>
+              </StackPanel>
+              <TextBlock Classes="muted" Text="When the certificate arrives, use Verify &amp; Build PFX with the .key file to create a PFX. It is saved in the same folder." />
+            </StackPanel>
+          </Border>
+
+          <StackPanel Spacing="14" IsVisible="{Binding HasResult}">
+            <Border Classes="sevPanel ok" Padding="18,14">
+              <Grid ColumnDefinitions="Auto,*,Auto">
+                <PathIcon Classes="sev ok" Width="28" Height="28" Margin="0,0,14,0" VerticalAlignment="Center" />
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                  <TextBlock Text="{Binding ResultHeadline}" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource TextPrimaryBrush}" />
+                  <SelectableTextBlock Classes="body" Text="{Binding ResultFolder}" />
+                </StackPanel>
+                <Button Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Command="{Binding OpenResultFolderCommand}">
+                  <StackPanel Orientation="Horizontal" Spacing="7">
+                    <PathIcon Data="{StaticResource IconFolderOpen}" />
+                    <TextBlock Text="Open folder" />
+                  </StackPanel>
+                </Button>
+              </Grid>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="10">
+                <TextBlock Classes="h2" Text="Files" />
+                <ItemsControl ItemsSource="{Binding Files}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:GeneratedFileViewModel">
+                      <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,8">
+                        <Grid ColumnDefinitions="Auto,*">
+                          <Panel Margin="0,1,10,0" VerticalAlignment="Top">
+                            <PathIcon Data="{StaticResource IconLock}" Width="16" Height="16" Foreground="{DynamicResource WarningBrush}" IsVisible="{Binding IsSecret}" />
+                            <PathIcon Data="{StaticResource IconFile}" Width="16" Height="16" Foreground="{DynamicResource AccentBrush}" IsVisible="{Binding !IsSecret}" />
+                          </Panel>
+                          <StackPanel Grid.Column="1" Spacing="1">
+                            <SelectableTextBlock Classes="mono" Text="{Binding Name}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <TextBlock Classes="muted" Text="{Binding Description}" />
+                          </StackPanel>
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Spacing="1">
+                    <TextBlock Classes="h2" Text="Certificate signing request" />
+                    <TextBlock Classes="muted" Text="Paste this into your certificate authority's order form." />
+                  </StackPanel>
+                  <Button Grid.Column="1" Classes="accent" Command="{Binding CopyCsrCommand}" VerticalAlignment="Top">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                      <PathIcon Data="{StaticResource IconCopy}" />
+                      <TextBlock Text="Copy CSR" />
+                    </StackPanel>
+                  </Button>
+                </Grid>
+                <TextBox Classes="pem" Height="210" IsReadOnly="True" Text="{Binding CsrPem}" />
+                <TextBlock Classes="muted" Text="{Binding Status}" IsVisible="{Binding Status, Converter={x:Static ObjectConverters.IsNotNull}}" />
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel Spacing="8">
+                <TextBlock Classes="h2" Text="Request details (read back with OpenSSL)" />
+                <ItemsControl ItemsSource="{Binding CsrDetails}" ItemTemplate="{StaticResource DetailRowTemplate}" />
+              </StackPanel>
+            </Border>
+
+            <Button Command="{Binding NewRequestCommand}" HorizontalAlignment="Left">
+              <StackPanel Orientation="Horizontal" Spacing="7">
+                <PathIcon Data="{StaticResource IconRefresh}" />
+                <TextBlock Text="Start a new request" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
+        </Panel>
+      </ScrollViewer>
+    </Grid>
+  </Grid>
+</UserControl>

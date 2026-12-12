@@ -1,0 +1,74 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <ResourceDictionary.ThemeDictionaries>
+    <ResourceDictionary x:Key="Light">
+      <SolidColorBrush x:Key="AppBackgroundBrush" Color="#F3F5F9" />
+      <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="SurfaceAltBrush" Color="#F7F9FC" />
+      <SolidColorBrush x:Key="InputBackgroundBrush" Color="#FBFCFE" />
+      <SolidColorBrush x:Key="BorderBrush" Color="#E1E7EF" />
+      <SolidColorBrush x:Key="BorderStrongBrush" Color="#CBD5E1" />
+      <SolidColorBrush x:Key="TextPrimaryBrush" Color="#0F172A" />
+      <SolidColorBrush x:Key="TextSecondaryBrush" Color="#475569" />
+      <SolidColorBrush x:Key="TextMutedBrush" Color="#64748B" />
+      <SolidColorBrush x:Key="AccentBrush" Color="#2563EB" />
+      <SolidColorBrush x:Key="AccentHoverBrush" Color="#1D4ED8" />
+      <SolidColorBrush x:Key="AccentSoftBrush" Color="#E0EAFF" />
+      <SolidColorBrush x:Key="AccentTextBrush" Color="#1E40AF" />
+
+      <SolidColorBrush x:Key="OkBrush" Color="#15803D" />
+      <SolidColorBrush x:Key="OkSoftBrush" Color="#E7F7EC" />
+      <SolidColorBrush x:Key="OkBorderBrush" Color="#A7E3BA" />
+      <SolidColorBrush x:Key="InfoBrush" Color="#0369A1" />
+      <SolidColorBrush x:Key="InfoSoftBrush" Color="#E6F4FD" />
+      <SolidColorBrush x:Key="InfoBorderBrush" Color="#A9D8F5" />
+      <SolidColorBrush x:Key="WarningBrush" Color="#B45309" />
+      <SolidColorBrush x:Key="WarningSoftBrush" Color="#FEF5E1" />
+      <SolidColorBrush x:Key="WarningBorderBrush" Color="#F6D58E" />
+      <SolidColorBrush x:Key="ErrorBrush" Color="#C62828" />
+      <SolidColorBrush x:Key="ErrorSoftBrush" Color="#FDECEC" />
+      <SolidColorBrush x:Key="ErrorBorderBrush" Color="#F3B4B4" />
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Dark">
+      <SolidColorBrush x:Key="AppBackgroundBrush" Color="#0E131A" />
+      <SolidColorBrush x:Key="SurfaceBrush" Color="#161C25" />
+      <SolidColorBrush x:Key="SurfaceAltBrush" Color="#1B2230" />
+      <SolidColorBrush x:Key="InputBackgroundBrush" Color="#11161E" />
+      <SolidColorBrush x:Key="BorderBrush" Color="#273142" />
+      <SolidColorBrush x:Key="BorderStrongBrush" Color="#364256" />
+      <SolidColorBrush x:Key="TextPrimaryBrush" Color="#E7ECF3" />
+      <SolidColorBrush x:Key="TextSecondaryBrush" Color="#AAB6C5" />
+      <SolidColorBrush x:Key="TextMutedBrush" Color="#7F8C9D" />
+      <SolidColorBrush x:Key="AccentBrush" Color="#3B82F6" />
+      <SolidColorBrush x:Key="AccentHoverBrush" Color="#60A5FA" />
+      <SolidColorBrush x:Key="AccentSoftBrush" Color="#18294A" />
+      <SolidColorBrush x:Key="AccentTextBrush" Color="#93C5FD" />
+
+      <SolidColorBrush x:Key="OkBrush" Color="#4ADE80" />
+      <SolidColorBrush x:Key="OkSoftBrush" Color="#10261A" />
+      <SolidColorBrush x:Key="OkBorderBrush" Color="#1F5133" />
+      <SolidColorBrush x:Key="InfoBrush" Color="#38BDF8" />
+      <SolidColorBrush x:Key="InfoSoftBrush" Color="#0D2233" />
+      <SolidColorBrush x:Key="InfoBorderBrush" Color="#18465F" />
+      <SolidColorBrush x:Key="WarningBrush" Color="#FBBF24" />
+      <SolidColorBrush x:Key="WarningSoftBrush" Color="#2C220C" />
+      <SolidColorBrush x:Key="WarningBorderBrush" Color="#5C4513" />
+      <SolidColorBrush x:Key="ErrorBrush" Color="#F87171" />
+      <SolidColorBrush x:Key="ErrorSoftBrush" Color="#2E1414" />
+      <SolidColorBrush x:Key="ErrorBorderBrush" Color="#6B2626" />
+    </ResourceDictionary>
+  </ResourceDictionary.ThemeDictionaries>
+
+  <!-- The navigation rail is dark in both themes. -->
+  <SolidColorBrush x:Key="SidebarBrush" Color="#0B1220" />
+  <SolidColorBrush x:Key="SidebarItemHoverBrush" Color="#16213A" />
+  <SolidColorBrush x:Key="SidebarItemSelectedBrush" Color="#1C2B4D" />
+  <SolidColorBrush x:Key="SidebarTextBrush" Color="#E2E8F0" />
+  <SolidColorBrush x:Key="SidebarMutedBrush" Color="#8796AE" />
+  <SolidColorBrush x:Key="SidebarAccentBrush" Color="#60A5FA" />
+
+  <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, monospace</FontFamily>
+  <FontFamily x:Key="ContentControlThemeFontFamily">fonts:Inter#Inter, $Default</FontFamily>
+  <CornerRadius x:Key="CardRadius">10</CornerRadius>
+  <CornerRadius x:Key="ControlCornerRadius">6</CornerRadius>
+</ResourceDictionary>

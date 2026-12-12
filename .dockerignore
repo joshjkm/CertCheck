@@ -1,0 +1,11 @@
+.git
+**/bin
+**/obj
+publish
+artifacts
+TestResults
+tests
+docs
+.vs
+.idea
+*.user

@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>CertCheck.App</RootNamespace>
+    <AssemblyName>CertCheck</AssemblyName>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\certcheck.ico</ApplicationIcon>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+    <PackageReference Include="Avalonia.Fonts.Inter" />
+    <PackageReference Include="CommunityToolkit.Mvvm" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CertCheck.Core\CertCheck.Core.csproj" />
+  </ItemGroup>
+
+  <!--
+    Bundle OpenSSL with Windows builds so the output folder runs on machines without OpenSSL installed.
+    Defaults to the "Win64 OpenSSL" install location; override with -p:OpenSslBinDir=<folder>, or
+    disable with -p:BundleOpenSsl=false to always use the OpenSSL installed on the target machine.
+    Only for builds without a runtime identifier (they run on this machine) and win-x64: the DLLs are x64 only, and
+    publishes for Linux, macOS, win-x86 or win-arm64 would carry DLLs the resolver never loads.
+  -->
+  <PropertyGroup>
+    <_BundleWindowsOpenSsl Condition="'$(OS)' == 'Windows_NT' and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'win-x64')">true</_BundleWindowsOpenSsl>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(OpenSslBinDir)' == '' and '$(_BundleWindowsOpenSsl)' == 'true'">
+    <OpenSslBinDir Condition="Exists('$(ProgramW6432)\OpenSSL-Win64\bin')">$(ProgramW6432)\OpenSSL-Win64\bin</OpenSslBinDir>
+    <OpenSslBinDir Condition="'$(OpenSslBinDir)' == '' and Exists('$(ProgramFiles)\OpenSSL-Win64\bin')">$(ProgramFiles)\OpenSSL-Win64\bin</OpenSslBinDir>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(BundleOpenSsl)' != 'false' and '$(OpenSslBinDir)' != '' and '$(_BundleWindowsOpenSsl)' == 'true'">
+    <None Include="$(OpenSslBinDir)\libcrypto-*-x64.dll;$(OpenSslBinDir)\libssl-*-x64.dll"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
+          ExcludeFromSingleFile="true" Visible="false" />
+  </ItemGroup>
+
+  <!-- Keep Release publishes clean: drop native debug symbols that come with the Skia / HarfBuzz packages. -->
+  <Target Name="RemoveNativeSymbolsFromPublish" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(Configuration)' == 'Release'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
+    </ItemGroup>
+  </Target>
+
+</Project>

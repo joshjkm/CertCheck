@@ -1,0 +1,121 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:CertCheck.App.ViewModels"
+        xmlns:views="using:CertCheck.App.Views"
+        xmlns:conv="using:CertCheck.App.Converters"
+        x:Class="CertCheck.App.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="CertCheck — SSL/TLS certificate toolkit"
+        Icon="/Assets/certcheck.ico"
+        Width="1400" Height="920" MinWidth="1080" MinHeight="680"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource AppBackgroundBrush}">
+
+  <Grid ColumnDefinitions="244,*">
+    <!-- ===== Sidebar ===== -->
+    <Border Background="{StaticResource SidebarBrush}">
+      <DockPanel Margin="14,20,14,16">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="11" Margin="6,0,0,28">
+          <Border Width="38" Height="38" CornerRadius="10">
+            <Border.Background>
+              <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%">
+                <GradientStop Offset="0" Color="#3B82F6" />
+                <GradientStop Offset="1" Color="#6366F1" />
+              </LinearGradientBrush>
+            </Border.Background>
+            <PathIcon Data="{StaticResource IconShieldCheck}" Foreground="White" Width="21" Height="21" />
+          </Border>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="CertCheck" FontSize="17" FontWeight="Bold" Foreground="{StaticResource SidebarTextBrush}" />
+            <TextBlock Text="SSL/TLS certificate toolkit" FontSize="11.5" Foreground="{StaticResource SidebarMutedBrush}" />
+          </StackPanel>
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Bottom" Spacing="10">
+          <Border Background="#111A2C" CornerRadius="8" Padding="11,9" ToolTip.Tip="{Binding OpenSslDetail}">
+            <Grid ColumnDefinitions="Auto,*">
+              <Ellipse Width="8" Height="8" Margin="0,0,10,0" VerticalAlignment="Center"
+                       Fill="#22C55E" IsVisible="{Binding OpenSslAvailable}" />
+              <Ellipse Width="8" Height="8" Margin="0,0,10,0" VerticalAlignment="Center"
+                       Fill="#EF4444" IsVisible="{Binding !OpenSslAvailable}" />
+              <StackPanel Grid.Column="1">
+                <TextBlock Text="Cryptography engine" FontSize="10.5" Foreground="{StaticResource SidebarMutedBrush}" />
+                <TextBlock Text="{Binding OpenSslVersion}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource SidebarTextBrush}" />
+                <TextBlock Text="{Binding PublicRootsText}" IsVisible="{Binding PublicRootsText, Converter={x:Static ObjectConverters.IsNotNull}}"
+                           FontSize="10.5" Foreground="{StaticResource SidebarMutedBrush}" />
+              </StackPanel>
+            </Grid>
+          </Border>
+          <Border Background="#111A2C" CornerRadius="8" Padding="3">
+            <UniformGrid Columns="3">
+              <RadioButton Classes="segment" GroupName="theme" Content="System" IsChecked="{Binding IsSystemTheme}" />
+              <RadioButton Classes="segment" GroupName="theme" Content="Light" IsChecked="{Binding IsLightTheme}" />
+              <RadioButton Classes="segment" GroupName="theme" Content="Dark" IsChecked="{Binding IsDarkTheme}" />
+            </UniformGrid>
+          </Border>
+        </StackPanel>
+
+        <StackPanel Spacing="8">
+          <TextBlock Text="TOOLS" FontSize="10.5" FontWeight="Bold" LetterSpacing="1" Margin="12,0,0,2"
+                     Foreground="{StaticResource SidebarMutedBrush}" />
+          <ListBox Classes="nav" ItemsSource="{Binding NavItems}" SelectedItem="{Binding SelectedNav}">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:NavItem">
+                <Grid ColumnDefinitions="Auto,Auto,*">
+                  <Border Classes="navMarker" Width="3" Height="30" CornerRadius="2" Margin="-12,0,9,0" />
+                  <PathIcon Grid.Column="1" Width="18" Height="18" Margin="0,0,12,0" VerticalAlignment="Center"
+                            Data="{Binding IconKey, Converter={x:Static conv:ResourceGeometryConverter.Instance}}" />
+                  <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource SidebarTextBrush}" />
+                    <TextBlock Text="{Binding Subtitle}" FontSize="11.5" Foreground="{StaticResource SidebarMutedBrush}" />
+                  </StackPanel>
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- ===== Pages (kept alive so inputs and scroll positions survive navigation) ===== -->
+    <Grid Grid.Column="1">
+      <Panel IsVisible="{Binding IsVerifyPage}">
+        <views:VerifyView DataContext="{Binding Verify}" />
+      </Panel>
+      <Panel IsVisible="{Binding IsScanPage}">
+        <views:ScanView DataContext="{Binding Scan}" />
+      </Panel>
+      <Panel IsVisible="{Binding IsScanListPage}">
+        <views:ScanListView DataContext="{Binding ScanList}" />
+      </Panel>
+      <Panel IsVisible="{Binding IsGeneratePage}">
+        <views:GenerateView DataContext="{Binding Generate}" />
+      </Panel>
+      <Panel IsVisible="{Binding IsRedirectPage}">
+        <views:RedirectCheckView DataContext="{Binding Redirect}" />
+      </Panel>
+      <Panel IsVisible="{Binding IsEmailPage}">
+        <views:EmailView DataContext="{Binding Email}" />
+      </Panel>
+      <Panel IsVisible="{Binding IsDnsPage}">
+        <views:DnsLookupView DataContext="{Binding Dns}" />
+      </Panel>
+      <Panel IsVisible="{Binding IsDnssecPage}">
+        <views:DnssecView DataContext="{Binding Dnssec}" />
+      </Panel>
+
+      <!-- Covers the pages when OpenSSL is not available. -->
+      <Border IsVisible="{Binding !OpenSslAvailable}" Background="{DynamicResource AppBackgroundBrush}">
+        <Border Classes="card" MaxWidth="680" Padding="28" VerticalAlignment="Center" HorizontalAlignment="Center">
+          <StackPanel Spacing="12">
+            <PathIcon Classes="sev error" Width="36" Height="36" HorizontalAlignment="Left" />
+            <TextBlock Classes="h1" Text="OpenSSL was not found" />
+            <SelectableTextBlock Classes="body" Text="{Binding OpenSslError}" />
+            <TextBlock Classes="body" TextWrapping="Wrap"
+                       Text="CertCheck uses the OpenSSL 3 or 4 library for all cryptography. On Windows, install 'Win64 OpenSSL' (it installs to C:\Program Files\OpenSSL-Win64) or place libcrypto/libssl next to CertCheck.exe, then restart CertCheck." />
+          </StackPanel>
+        </Border>
+      </Border>
+    </Grid>
+  </Grid>
+</Window>
