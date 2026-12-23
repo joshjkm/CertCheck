@@ -737,6 +737,8 @@ public sealed partial class VerifyViewModel : ViewModelBase
         AutoAnalyze = auto;
         _debounce?.Cancel();
         _analysisCancellation?.Cancel();
+        FetchMissingCommand.Cancel();
+        CheckRevocationCommand.Cancel();
         Interlocked.Increment(ref _analysisVersion);
         ResetResults();
     }
@@ -848,8 +850,9 @@ public sealed partial class VerifyViewModel : ViewModelBase
     /// Downloads the missing issuer from its AIA addresses, appends what was downloaded to the Chain box and analyzes
     /// again; ignores its outcome when the inputs are replaced by the time the download ends.
     /// </summary>
-    [RelayCommand(CanExecute = nameof(CanFetch))]
-    private async Task FetchMissingAsync()
+    /// <param name="cancellationToken">Cancels the download; the inputs stay as they are.</param>
+    [RelayCommand(CanExecute = nameof(CanFetch), IncludeCancelCommand = true)]
+    private async Task FetchMissingAsync(CancellationToken cancellationToken)
     {
         var missing = _analysis?.Missing;
         if (missing is null)
@@ -871,7 +874,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
                 using var parsed = InputParser.Parse(snapshot.Certificate, snapshot.Chain, snapshot.Key, snapshot.Passphrase);
                 var start = parsed.Certificates.FirstOrDefault(c => c.Sha256Fingerprint == missing.NeededByFingerprint)
                             ?? throw new InvalidOperationException("The certificate that needs an issuer is no longer in the input.");
-                var result = await new IntermediateFetcher(_downloader, _trustStore()).FetchAsync(start);
+                var result = await new IntermediateFetcher(_downloader, _trustStore()).FetchAsync(start, cancellationToken);
                 var list = result.Certificates.Select(c => (c.Sha256Fingerprint, Pem: c.ToPem(), c.Info.DisplayName)).ToList();
                 foreach (var certificate in result.Certificates)
                 {
@@ -879,7 +882,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
                 }
 
                 return (list, result.Log, result.ReachedTrustedRoot);
-            });
+            }, cancellationToken);
 
             if (Replaced())
             {
@@ -916,6 +919,10 @@ public sealed partial class VerifyViewModel : ViewModelBase
         {
             // The download belongs to inputs that are gone.
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            FetchStatus = "Download cancelled.";
+        }
         catch (Exception ex)
         {
             FetchStatus = $"Download failed: {ex.Message}";
@@ -937,8 +944,9 @@ public sealed partial class VerifyViewModel : ViewModelBase
     /// Asks each CA (OCSP responder, else CRL) whether the certificates in the chain have been revoked, keeps the
     /// results and shows the analysis again with them.
     /// </summary>
-    [RelayCommand(CanExecute = nameof(CanRunRevocationCheck))]
-    private async Task CheckRevocationAsync()
+    /// <param name="cancellationToken">Cancels the check; results from an earlier check are kept.</param>
+    [RelayCommand(CanExecute = nameof(CanRunRevocationCheck), IncludeCancelCommand = true)]
+    private async Task CheckRevocationAsync(CancellationToken cancellationToken)
     {
         // Inputs cleared or replaced by the time the check ends aren't the ones it checked.
         var inputs = _inputsVersion;
@@ -955,9 +963,9 @@ public sealed partial class VerifyViewModel : ViewModelBase
                 // Analyzed with the key, like the analysis shown: the key decides the end-entity certificate, and so
                 // the chain and the exported cross-signed path.
                 using var parsed = InputParser.Parse(snapshot.Certificate, snapshot.Chain, snapshot.Key, snapshot.Passphrase);
-                var analysis = new ChainAnalyzer(trustStore).Analyze(parsed.Certificates, parsed.PrivateKey);
-                return await new RevocationChecker(_revocationTransport).CheckAsync(analysis, parsed.Certificates);
-            });
+                var analysis = new ChainAnalyzer(trustStore).Analyze(parsed.Certificates, parsed.PrivateKey, cancellationToken: cancellationToken);
+                return await new RevocationChecker(_revocationTransport).CheckAsync(analysis, parsed.Certificates, cancellationToken: cancellationToken);
+            }, cancellationToken);
 
             if (Replaced())
             {
@@ -978,6 +986,10 @@ public sealed partial class VerifyViewModel : ViewModelBase
         catch (Exception) when (Replaced())
         {
             // The check belongs to inputs that are gone.
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            FetchStatus = "Revocation check cancelled.";
         }
         catch (Exception ex)
         {

@@ -1522,7 +1522,7 @@ public sealed class ChainAnalyzer(ITrustStore trustStore)
     private static string DescribeNames(CertificateInfo info)
     {
         var names = info.SubjectAlternativeNames.Count > 0
-            ? info.SubjectAlternativeNames.Select(n => n.Contains(':') ? n[(n.IndexOf(':') + 1)..] : n)
+            ? info.SubjectAlternativeNames.Select(n => GeneralNames.Display(n, includeType: false))
             : info.CommonName is null ? [] : [info.CommonName];
         var list = names.ToList();
         return list.Count == 0 ? "(no names)" : string.Join(", ", list.Take(20)) + (list.Count > 20 ? $" and {list.Count - 20} more" : string.Empty);

@@ -71,6 +71,7 @@ public sealed partial class ScanListViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ScanAllCommand))]
     [NotifyCanExecuteChangedFor(nameof(RescanCommand))]
+    [NotifyCanExecuteChangedFor(nameof(CancelCommand))]
     private bool _isBusy;
 
     /// <summary>Gets the rows of the table.</summary>
@@ -208,15 +209,34 @@ public sealed partial class ScanListViewModel : ViewModelBase
         }
     }
 
-    /// <summary>Scans one row again with the current options, then sorts and summarizes the rows again.</summary>
+    /// <summary>Cancels the running scan, of the whole list or of one row.</summary>
+    [RelayCommand(CanExecute = nameof(IsBusy))]
+    private void Cancel()
+    {
+        ScanAllCommand.Cancel();
+        RescanCommand.Cancel();
+    }
+
+    /// <summary>
+    /// Scans one row again with the current options, then sorts and summarizes the rows again; a cancelled row is marked
+    /// so.
+    /// </summary>
     [RelayCommand(CanExecute = nameof(CanRescan))]
-    private async Task RescanAsync(ScanListRowViewModel row)
+    private async Task RescanAsync(ScanListRowViewModel row, CancellationToken cancellationToken)
     {
         Status = null;
         IsBusy = true;
         try
         {
-            await ScanOneAsync(row, ProbeProtocols, CheckRevocation, Timeout, CancellationToken.None);
+            try
+            {
+                await ScanOneAsync(row, ProbeProtocols, CheckRevocation, Timeout, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                row.MarkCancelled();
+            }
+
             SortRows();
             RebuildSummary();
         }

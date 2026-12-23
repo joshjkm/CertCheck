@@ -26,6 +26,13 @@ publish() {
         -p:DebugType=none \
         -p:Version="$VERSION" \
         -o "$dest"
+
+    # The licenses must be in every archive.
+    local file
+    for file in LICENSE.txt licenses/THIRD-PARTY-NOTICES.txt licenses/SkiaSharp-THIRD-PARTY-NOTICES.txt \
+        licenses/DOTNET-LICENSE.txt licenses/DOTNET-THIRD-PARTY-NOTICES.txt; do
+        [[ -s "$dest/$file" ]] || { echo "$rid: $file is missing from the publish output" >&2; return 1; }
+    done
 }
 
 package_windows() {
@@ -54,6 +61,8 @@ package_macos() {
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp -a "$raw"/. "$app/Contents/MacOS/"
     chmod 755 "$app/Contents/MacOS/CertCheck"
+    # Contents/MacOS is for code; signing the app fails on other files there.
+    mv "$app/Contents/MacOS/LICENSE.txt" "$app/Contents/MacOS/licenses" "$app/Contents/Resources/"
     png2icns "$app/Contents/Resources/certcheck.icns" "$icon" >/dev/null
 
     cat > "$app/Contents/Info.plist" <<PLIST

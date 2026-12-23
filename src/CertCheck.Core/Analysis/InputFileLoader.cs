@@ -53,7 +53,7 @@ public static class InputFileLoader
                             keys.Add(block.Pem);
                             break;
                         case PemKind.Pkcs7:
-                            certificates.AddRange(SafePkcs7(Pkcs7Certificates.PemBody(block.Pem), name, messages));
+                            certificates.AddRange(SafePkcs7(() => Pkcs7Certificates.PemBody(block.Pem), name, messages));
                             break;
                         case PemKind.CertificateRequest:
                             messages.Add($"{name}: certificate request skipped (not needed to build a PFX).");
@@ -72,7 +72,7 @@ public static class InputFileLoader
                 continue;
             }
 
-            var fromPkcs7 = SafePkcs7(content, name, messages);
+            var fromPkcs7 = SafePkcs7(() => content, name, messages);
             if (fromPkcs7.Count > 0)
             {
                 certificates.AddRange(fromPkcs7);
@@ -95,13 +95,13 @@ public static class InputFileLoader
 
     /// <summary>
     /// Reads the certificates of a DER PKCS#7 bundle as PEM. Returns an empty list when the content isn't a bundle, and
-    /// adds a message when reading it fails.
+    /// adds a message when reading it fails, including when <paramref name="readDer"/> can't decode a damaged PEM block.
     /// </summary>
-    private static List<string> SafePkcs7(byte[] der, string name, List<string> messages)
+    private static List<string> SafePkcs7(Func<byte[]> readDer, string name, List<string> messages)
     {
         try
         {
-            var certificates = Pkcs7Certificates.LoadDer(der);
+            var certificates = Pkcs7Certificates.LoadDer(readDer());
             var pems = certificates.Select(c => c.ToPem()).ToList();
             certificates.ForEach(c => c.Dispose());
             return pems;

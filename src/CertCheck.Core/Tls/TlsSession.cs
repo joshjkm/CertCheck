@@ -9,10 +9,14 @@ namespace CertCheck.Core.Tls;
 /// </summary>
 /// <param name="message">What went wrong.</param>
 /// <param name="openSslErrors">The errors from OpenSSL's error queue (empty for socket failures).</param>
-public sealed class TlsHandshakeException(string message, IReadOnlyList<string> openSslErrors) : Exception(message)
+/// <param name="timedOut">Whether the peer didn't answer, or accept data, in time.</param>
+public sealed class TlsHandshakeException(string message, IReadOnlyList<string> openSslErrors, bool timedOut = false) : Exception(message)
 {
     /// <summary>Gets the errors from OpenSSL's error queue (empty for socket failures).</summary>
     public IReadOnlyList<string> OpenSslErrors { get; } = openSslErrors;
+
+    /// <summary>Gets a value indicating whether the peer didn't answer, or accept data, in time.</summary>
+    public bool TimedOut { get; } = timedOut;
 }
 
 /// <summary>
@@ -135,7 +139,7 @@ internal sealed unsafe class TlsSession : IDisposable
                     }
                     catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
                     {
-                        throw new TlsHandshakeException("Timed out waiting for the server during the TLS handshake.", []);
+                        throw new TlsHandshakeException("Timed out waiting for the server during the TLS handshake.", [], timedOut: true);
                     }
                     catch (SocketException ex)
                     {
@@ -271,7 +275,7 @@ internal sealed unsafe class TlsSession : IDisposable
         }
         catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
         {
-            throw new TlsHandshakeException("Timed out waiting for the server.", []);
+            throw new TlsHandshakeException("Timed out waiting for the server.", [], timedOut: true);
         }
         catch (SocketException ex)
         {
@@ -319,7 +323,7 @@ internal sealed unsafe class TlsSession : IDisposable
                 }
                 catch (SocketException ex)
                 {
-                    throw new TlsHandshakeException($"Sending to the peer failed: {ex.Message}", []);
+                    throw new TlsHandshakeException($"Sending to the peer failed: {ex.Message}", [], ex.SocketErrorCode == SocketError.TimedOut);
                 }
             }
         }
@@ -333,8 +337,9 @@ internal sealed unsafe class TlsSession : IDisposable
             LibSsl.SSL_shutdown(_ssl);
             Flush();
         }
-        catch (TlsHandshakeException)
+        catch (Exception ex) when (ex is TlsHandshakeException or ObjectDisposedException)
         {
+            // The socket is disposed when a deadline or cancellation fires just after the last read.
         }
 
         LibCrypto.ERR_clear_error();

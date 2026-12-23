@@ -49,10 +49,11 @@ public sealed record TlsScanRequest
 
     /// <summary>
     /// Gets the upper bound for the whole connect, STARTTLS and handshake phase (including the retry for legacy
-    /// servers), on top of the per-step <see cref="Timeout"/>, which applies to each read separately. Null means no
-    /// overall bound. It does not cover revocation lookups or protocol version probes.
+    /// servers), on top of the per-step <see cref="Timeout"/>, which applies to each read separately: without it, a
+    /// server that keeps sending a few bytes could hold the scan open forever. Each protocol version probe gets the
+    /// same bound of its own. Default 60 seconds; null means no overall bound. It does not cover revocation lookups.
     /// </summary>
-    public TimeSpan? OverallTimeout { get; init; }
+    public TimeSpan? OverallTimeout { get; init; } = TimeSpan.FromSeconds(60);
 }
 
 /// <summary>How a connection is upgraded to TLS.</summary>
@@ -72,16 +73,22 @@ public enum ProtocolState
 {
     /// <summary>The server completed a handshake limited to this version.</summary>
     Supported,
-    /// <summary>The server refused a handshake limited to this version.</summary>
+    /// <summary>The server refused a handshake limited to this version, with an alert or by closing it.</summary>
     NotSupported,
-    /// <summary>The version could not be tested, e.g. because the local OpenSSL build can't negotiate it.</summary>
+    /// <summary>
+    /// The version could not be tested, e.g. because the server didn't answer in time or the local OpenSSL build can't
+    /// negotiate it.
+    /// </summary>
     NotTested,
 }
 
 /// <summary>The result of probing one TLS protocol version.</summary>
 /// <param name="Name">The protocol name, e.g. "TLS 1.2".</param>
 /// <param name="State">Whether the server accepts the version.</param>
-/// <param name="Note">The cipher negotiated when supported, or why the version was not tested; otherwise null.</param>
+/// <param name="Note">
+/// The cipher negotiated when supported, why the version was not tested, or that the server closed the connection
+/// instead of refusing the version with an alert; otherwise null.
+/// </param>
 public sealed record ProtocolSupport(string Name, ProtocolState State, string? Note);
 
 /// <summary>
@@ -191,13 +198,13 @@ public sealed class TlsScanException(string message, Exception? inner = null, Tl
 /// </param>
 public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? revocationTransport = null, IDnsResolver? resolver = null)
 {
-    /// <summary>The protocol versions probed, newest first.</summary>
-    private static readonly (string Name, int Version)[] ProtocolVersions =
+    /// <summary>The protocol versions probed, newest first, with OpenSSL's name for each.</summary>
+    private static readonly (string Name, string OpenSslName, int Version)[] ProtocolVersions =
     [
-        ("TLS 1.3", LibSsl.TLS1_3_VERSION),
-        ("TLS 1.2", LibSsl.TLS1_2_VERSION),
-        ("TLS 1.1", LibSsl.TLS1_1_VERSION),
-        ("TLS 1.0", LibSsl.TLS1_VERSION),
+        ("TLS 1.3", "TLSv1.3", LibSsl.TLS1_3_VERSION),
+        ("TLS 1.2", "TLSv1.2", LibSsl.TLS1_2_VERSION),
+        ("TLS 1.1", "TLSv1.1", LibSsl.TLS1_1_VERSION),
+        ("TLS 1.0", "TLSv1", LibSsl.TLS1_VERSION),
     ];
 
     /// <summary>
@@ -227,8 +234,8 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
         var addresses = await ResolveAsync(host, cancellationToken).ConfigureAwait(false);
 
         // A STARTTLS failure (no greeting, STARTTLS not offered…) is thrown from Handshake and is not retried. The
-        // optional overall deadline bounds the main handshake and its legacy retry, not the probes or revocation
-        // lookups.
+        // overall deadline bounds the main handshake and its legacy retry; each probe has its own, and revocation
+        // lookups have none.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if (request.OverallTimeout is { } overall)
         {
@@ -282,7 +289,11 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
             var protocols = new List<ProtocolSupport>();
             if (request.ProbeProtocolVersions && request.StartTls == StartTlsProtocol.None)
             {
-                var probes = ProtocolVersions.Select(p => Task.Run(() => Probe(addresses, port, serverName, p.Name, p.Version, request.Timeout, cancellationToken), cancellationToken));
+                // The version just negotiated is known to work, whatever happens to another connection.
+                var probes = ProtocolVersions.Select(p => p.OpenSslName == main.Protocol
+                    ? Task.FromResult(new ProtocolSupport(p.Name, ProtocolState.Supported, main.Cipher))
+                    : Task.Run(() => Probe(addresses, port, serverName, p.Name, p.Version, request.Timeout, request.OverallTimeout, cancellationToken),
+                        cancellationToken));
                 protocols.AddRange(await Task.WhenAll(probes).ConfigureAwait(false));
             }
 
@@ -639,6 +650,7 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
         using var session = new TlsSession(ctx, socket, isServer: false, serverName, requestOcsp: collect);
         var stopwatch = Stopwatch.StartNew();
         string? error = null;
+        var failure = HandshakeFailure.None;
         try
         {
             session.Handshake(cancellationToken);
@@ -646,6 +658,9 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
         catch (TlsHandshakeException ex) when (!cancellationToken.IsCancellationRequested)
         {
             error = DescribeHandshakeError(ex);
+            failure = ex.TimedOut ? HandshakeFailure.TimedOut
+                : ex.OpenSslErrors.Count == 0 ? HandshakeFailure.ConnectionClosed
+                : HandshakeFailure.Refused;
         }
         catch (Exception ex) when (ex is TlsHandshakeException or ObjectDisposedException && cancellationToken.IsCancellationRequested)
         {
@@ -692,20 +707,31 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
         }
 
         LibCrypto.ERR_clear_error();
-        return new HandshakeOutcome(certificates, protocol, cipher, stapled, stopwatch.Elapsed, address.ToString(), error, legacy, banner);
+        return new HandshakeOutcome(certificates, protocol, cipher, stapled, stopwatch.Elapsed, address.ToString(), error, failure, legacy, banner);
     }
 
+    /// <summary>The note of a version probe that the server didn't answer in time.</summary>
+    private const string NoAnswerNote = "The server did not answer in time";
+
     /// <summary>
-    /// Tests whether the server accepts one protocol version, with a handshake limited to that version; a version the
-    /// local OpenSSL build can't negotiate, or a failure to connect, is reported as not tested.
+    /// Tests whether the server accepts one protocol version, with a handshake limited to that version. Only a refusal
+    /// counts as not supported: a version the local OpenSSL build can't negotiate, a server that doesn't answer within
+    /// <paramref name="timeout"/> (per step) or <paramref name="overall"/> (in total), or a failure to connect, is
+    /// reported as not tested.
     /// </summary>
     private static ProtocolSupport Probe(IPAddress[] addresses, int port, string? serverName, string name, int version,
-        TimeSpan timeout, CancellationToken cancellationToken)
+        TimeSpan timeout, TimeSpan? overall, CancellationToken cancellationToken)
     {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (overall is { } limit)
+        {
+            deadline.CancelAfter(limit);
+        }
+
         try
         {
             // Probes always start TLS straight away (no STARTTLS exchange).
-            var outcome = Handshake(addresses, port, serverName, version, timeout, collect: false, StartTlsProtocol.None, cancellationToken);
+            var outcome = Handshake(addresses, port, serverName, version, timeout, collect: false, StartTlsProtocol.None, deadline.Token);
             if (outcome.Error is null)
             {
                 return new ProtocolSupport(name, ProtocolState.Supported, outcome.Cipher);
@@ -713,9 +739,29 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
 
             var localLimitation = outcome.Error.Contains("no protocols available", StringComparison.OrdinalIgnoreCase) ||
                                   outcome.Error.Contains("no ciphers available", StringComparison.OrdinalIgnoreCase);
-            return localLimitation
-                ? new ProtocolSupport(name, ProtocolState.NotTested, "Not available in the local OpenSSL build")
-                : new ProtocolSupport(name, ProtocolState.NotSupported, null);
+            if (localLimitation)
+            {
+                return new ProtocolSupport(name, ProtocolState.NotTested, "Not available in the local OpenSSL build");
+            }
+
+            if (outcome.Error.Contains("key too small", StringComparison.OrdinalIgnoreCase) ||
+                outcome.Error.Contains("legacy sigalg", StringComparison.OrdinalIgnoreCase))
+            {
+                // The server accepted the version; OpenSSL then turned down its key or signature.
+                return new ProtocolSupport(name, ProtocolState.NotTested, outcome.Error);
+            }
+
+            return outcome.Failure switch
+            {
+                HandshakeFailure.TimedOut => new ProtocolSupport(name, ProtocolState.NotTested, NoAnswerNote),
+                // Some servers (e.g. IIS) refuse a disabled version by resetting the connection instead of with an alert.
+                HandshakeFailure.ConnectionClosed => new ProtocolSupport(name, ProtocolState.NotSupported, "The server closed the connection"),
+                _ => new ProtocolSupport(name, ProtocolState.NotSupported, null),
+            };
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new ProtocolSupport(name, ProtocolState.NotTested, NoAnswerNote);
         }
         catch (NotSupportedException)
         {
@@ -796,12 +842,12 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
         if (protocols.Count > 0)
         {
             var modern = supported.Where(p => p is "TLS 1.2" or "TLS 1.3").ToList();
-            if (modern.Count == 0 && protocols.Any(p => p.Name is "TLS 1.2" or "TLS 1.3" && p.State == ProtocolState.NotSupported))
+            if (protocols.Where(p => p.Name is "TLS 1.2" or "TLS 1.3").All(p => p.State == ProtocolState.NotSupported))
             {
                 findings.Add(new Finding(Severity.Error, FindingCode.NoModernProtocol, "Neither TLS 1.2 nor TLS 1.3 is supported",
                     "Modern clients require TLS 1.2 or newer."));
             }
-            else if (modern.Count > 0)
+            else if (modern.Count > 0 && !main.UsedLegacySettings)
             {
                 findings.Add(new Finding(Severity.Ok, FindingCode.ModernProtocolSupported, $"Supports {string.Join(" and ", modern)}",
                     "The server accepts modern TLS protocol versions."));
@@ -840,6 +886,19 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
         return findings;
     }
 
+    /// <summary>How a handshake failed, which decides what a protocol version probe can conclude from it.</summary>
+    private enum HandshakeFailure
+    {
+        /// <summary>The handshake completed.</summary>
+        None,
+        /// <summary>OpenSSL reported an error: an alert from the server, or an answer OpenSSL doesn't accept.</summary>
+        Refused,
+        /// <summary>The connection was closed or reset without an alert.</summary>
+        ConnectionClosed,
+        /// <summary>The server didn't answer in time.</summary>
+        TimedOut,
+    }
+
     /// <summary>
     /// What one connection and handshake produced. The caller owns <see cref="Certificates"/> and must dispose them.
     /// </summary>
@@ -851,6 +910,7 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
         TimeSpan Duration,
         string? RemoteAddress,
         string? Error,
+        HandshakeFailure Failure,
         bool UsedLegacySettings,
         string? SmtpBanner)
     {

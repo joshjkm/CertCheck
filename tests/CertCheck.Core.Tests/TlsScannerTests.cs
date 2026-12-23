@@ -288,4 +288,63 @@ public class TlsScannerTests
 
         Assert.Contains("resolve", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// Verifies that version probes the server doesn't answer are "not tested", not "not supported", and that the
+    /// version the scan itself negotiated counts as supported.
+    /// </summary>
+    [Fact]
+    public async Task UnansweredProbes_AreNotTested_AndTheNegotiatedVersionIsSupported()
+    {
+        using var server = new TestTlsServer(Pki.Leaf, [Pki.Intermediate]);
+        using var proxy = new FirstConnectionOnlyProxy(server.Port, closeOthers: false);
+
+        var result = await new TlsScanner(Pki.TrustStore()).ScanAsync(new TlsScanRequest { Target = proxy.Target, Timeout = TimeSpan.FromSeconds(1) },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("TLSv1.3", result.Protocol);
+        Assert.Equal(ProtocolState.Supported, result.Protocols.Single(p => p.Name == "TLS 1.3").State);
+        Assert.All(result.Protocols.Where(p => p.Name != "TLS 1.3"), p => Assert.Equal(ProtocolState.NotTested, p.State));
+        Assert.Equal("The server did not answer in time", result.Protocols.Single(p => p.Name == "TLS 1.2").Note);
+        Assert.DoesNotContain(result.ConnectionFindings, f => f.Code is FindingCode.NoModernProtocol or FindingCode.Tls13NotSupported);
+    }
+
+    /// <summary>
+    /// Verifies that a probe the server answers by closing the connection, as IIS does for a disabled version, is "not
+    /// supported", with a note saying so.
+    /// </summary>
+    [Fact]
+    public async Task ProbesClosedByTheServer_AreNotSupported_WithANote()
+    {
+        using var server = new TestTlsServer(Pki.Leaf, [Pki.Intermediate]);
+        using var proxy = new FirstConnectionOnlyProxy(server.Port, closeOthers: true);
+
+        var result = await ScanAsync(proxy.Target, probe: true);
+
+        var tls12 = result.Protocols.Single(p => p.Name == "TLS 1.2");
+        Assert.Equal(ProtocolState.NotSupported, tls12.State);
+        Assert.Equal("The server closed the connection", tls12.Note);
+        Assert.DoesNotContain(result.ConnectionFindings, f => f.Code == FindingCode.NoModernProtocol);
+    }
+
+    /// <summary>
+    /// Verifies that a server that keeps sending a few bytes, so no single read times out, can't hold a scan open past
+    /// its overall deadline, which is set by default.
+    /// </summary>
+    [Fact]
+    public async Task TricklingServer_IsStoppedByTheOverallDeadline()
+    {
+        Assert.NotNull(new TlsScanRequest { Target = "example.com" }.OverallTimeout);
+        using var server = new TricklingServer(TricklingServer.TlsRecordStart);
+
+        var scan = new TlsScanner(Pki.TrustStore()).ScanAsync(new TlsScanRequest
+        {
+            Target = server.Target,
+            Timeout = TimeSpan.FromSeconds(5),
+            OverallTimeout = TimeSpan.FromSeconds(1),
+        }, TestContext.Current.CancellationToken);
+
+        var error = await Assert.ThrowsAsync<TlsScanException>(() => scan.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken));
+        Assert.Contains("overall deadline of 1 seconds", error.Message);
+    }
 }

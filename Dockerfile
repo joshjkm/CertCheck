@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.29
 #
 # Production builds of CertCheck for Windows, macOS and Linux, produced from one Linux container.
 # .NET cross-publishes self-contained single-file apps, so no Windows or macOS build host is needed.
@@ -17,7 +17,7 @@
 ARG DOTNET_IMAGE=mcr.microsoft.com/dotnet/sdk:10.0
 
 # ---------------------------------------------------------------------------------------------------------------
-FROM debian:bookworm-slim AS openssl-win
+FROM debian:trixie-slim AS openssl-win
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 ARG OPENSSL_WIN_VERSION=4.1.1
 ARG OPENSSL_WIN_SHA256=e3a54837735bdab319ab46de7a3473dca6ad1d8efcec12065b48034557ee6f79
@@ -42,7 +42,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
-COPY global.json Directory.Build.props Directory.Packages.props ./
+COPY global.json Directory.Build.props Directory.Packages.props LICENSE THIRD-PARTY-NOTICES.txt ./
 COPY src/ src/
 COPY docker/package.sh docker/package.sh
 COPY --from=openssl-win /openssl /openssl

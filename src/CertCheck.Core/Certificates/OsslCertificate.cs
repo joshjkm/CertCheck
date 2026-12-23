@@ -344,8 +344,8 @@ public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertif
         var selfIssued = LibCrypto.X509_NAME_cmp(subjectName, issuerName) == 0;
         selfSigned &= selfIssued;
 
-        var san = ExtensionText(LibCrypto.NID_subject_alt_name);
-        var sanEntries = ParseGeneralNames(san);
+        var san = Extension(LibCrypto.NID_subject_alt_name);
+        var sanEntries = san == 0 ? [] : GeneralNames.Read(san);
         var aia = ExtensionText(LibCrypto.NID_info_access) ?? string.Empty;
         var crl = ExtensionText(LibCrypto.NID_crl_distribution_points) ?? string.Empty;
         var deltaCrl = ExtensionText(LibCrypto.NID_freshest_crl) ?? string.Empty;
@@ -403,13 +403,7 @@ public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertif
     /// </returns>
     internal string? ExtensionText(int nid)
     {
-        var location = LibCrypto.X509_get_ext_by_NID(_handle, nid, -1);
-        if (location < 0)
-        {
-            return null;
-        }
-
-        var extension = LibCrypto.X509_get_ext(_handle, location);
+        var extension = Extension(nid);
         if (extension == 0)
         {
             return null;
@@ -417,6 +411,13 @@ public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertif
 
         var text = MemoryBio.Capture(bio => LibCrypto.X509V3_EXT_print(bio, extension, new CULong(0), 0));
         return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+    }
+
+    /// <summary>Returns the first extension of a type, borrowed from the certificate; zero when it has none.</summary>
+    private nint Extension(int nid)
+    {
+        var location = LibCrypto.X509_get_ext_by_NID(_handle, nid, -1);
+        return location < 0 ? 0 : LibCrypto.X509_get_ext(_handle, location);
     }
 
     /// <summary>Formats a key identifier as colon-separated hex, or returns null when it is absent.</summary>
@@ -451,21 +452,6 @@ public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertif
         }
 
         return MemoryBio.ReadAllText(bio).Replace("\r\n", "\n");
-    }
-
-    /// <summary>Splits X509V3_EXT_print output for GeneralNames ("DNS:a, DNS:b, IP Address:1.2.3.4").</summary>
-    /// <param name="text">The printed extension, or null.</param>
-    /// <returns>The entries, with "IP Address:" shortened to "IP:"; empty for null or blank text.</returns>
-    internal static List<string> ParseGeneralNames(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return [];
-        }
-
-        return text.Split([", ", "\n"], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(e => e.StartsWith("IP Address:", StringComparison.Ordinal) ? "IP:" + e["IP Address:".Length..] : e)
-            .ToList();
     }
 
     /// <summary>

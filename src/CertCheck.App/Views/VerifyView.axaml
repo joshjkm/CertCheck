@@ -160,6 +160,7 @@
                       <TextBlock Text="Fetch missing intermediate" />
                     </StackPanel>
                   </Button>
+                  <Button Command="{Binding FetchMissingCancelCommand}" IsVisible="{Binding IsFetching}" Margin="0,0,8,6" Content="Cancel download" />
                   <Button Command="{Binding CheckRevocationCommand}" IsVisible="{Binding CanCheckRevocation}" Margin="0,0,8,6"
                           ToolTip.Tip="Ask each CA's OCSP responder, or download its CRL, to confirm no certificate in the chain has been revoked. Only the addresses listed in the certificates are contacted.">
                     <StackPanel Orientation="Horizontal" Spacing="7">
@@ -167,6 +168,7 @@
                       <TextBlock Text="Check revocation" />
                     </StackPanel>
                   </Button>
+                  <Button Command="{Binding CheckRevocationCancelCommand}" IsVisible="{Binding IsCheckingRevocation}" Margin="0,0,8,6" Content="Cancel revocation check" />
                   <Button Command="{Binding CopyChainCommand}" Margin="0,0,8,6" ToolTip.Tip="Copy the chain as PEM in the correct order.">
                     <StackPanel Orientation="Horizontal" Spacing="7">
                       <PathIcon Data="{StaticResource IconCopy}" />

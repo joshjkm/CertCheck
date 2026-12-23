@@ -16,8 +16,8 @@ public sealed class TestTlsServer : IDisposable
     private readonly TcpListener _listener;
     private readonly SslCtxHandle _context;
     private readonly CancellationTokenSource _stop = new();
-    /// <summary>The accept loop, waited for on dispose.</summary>
-    private readonly Task _loop;
+    /// <summary>The accept loop's thread, waited for on dispose.</summary>
+    private readonly Thread _loop;
     /// <summary>The OpenSSL certificates the context uses, disposed with the server.</summary>
     private readonly List<OsslCertificate> _owned = [];
     private readonly byte[]? _ocspStaple;
@@ -117,7 +117,7 @@ public sealed class TestTlsServer : IDisposable
             throw;
         }
 
-        _loop = Task.Run(AcceptLoopAsync);
+        _loop = ServerThread.Start("TestTlsServer accept", AcceptLoop);
     }
 
     /// <summary>Gets the port the server listens on.</summary>
@@ -154,22 +154,25 @@ public sealed class TestTlsServer : IDisposable
         }
     }
 
-    /// <summary>Accepts connections until the server stops, serving each on its own task.</summary>
-    private async Task AcceptLoopAsync()
+    /// <summary>
+    /// Accepts connections until the server stops (<see cref="Dispose"/> stops the listener, which ends the wait),
+    /// serving each on its own thread (see <see cref="ServerThread"/>).
+    /// </summary>
+    private void AcceptLoop()
     {
         while (!_stop.IsCancellationRequested)
         {
             Socket socket;
             try
             {
-                socket = await _listener.AcceptSocketAsync(_stop.Token);
+                socket = _listener.AcceptSocket();
             }
             catch (Exception)
             {
                 return;
             }
 
-            _ = Task.Run(() => Serve(socket));
+            ServerThread.Start("TestTlsServer connection", () => Serve(socket));
         }
     }
 
@@ -340,14 +343,7 @@ public sealed class TestTlsServer : IDisposable
     {
         _stop.Cancel();
         _listener.Stop();
-        try
-        {
-            _loop.Wait(TimeSpan.FromSeconds(5));
-        }
-        catch (AggregateException)
-        {
-        }
-
+        _loop.Join(TimeSpan.FromSeconds(5));
         _context.Dispose();
         if (_self.IsAllocated)
         {
@@ -447,13 +443,13 @@ public sealed class PlainTcpServer : IDisposable
     public PlainTcpServer()
     {
         _listener.Start();
-        _ = Task.Run(async () =>
+        ServerThread.Start("PlainTcpServer", () =>
         {
             while (!_stop.IsCancellationRequested)
             {
                 try
                 {
-                    using var socket = await _listener.AcceptSocketAsync(_stop.Token);
+                    using var socket = _listener.AcceptSocket();
                     var buffer = new byte[4096];
                     socket.ReceiveTimeout = 2000;
                     try

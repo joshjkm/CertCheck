@@ -62,7 +62,8 @@ This writes to `publish\dist`: `CertCheck-<version>-win-x64.zip`, `-linux-x64.ta
 `-osx-arm64.zip`, `-osx-x64.zip` and `SHA256SUMS`. The Windows archive bundles the OpenSSL DLLs (downloaded from the
 Win64 OpenSSL installer and checked against a pinned SHA-256; see the `Dockerfile` for how to change the version).
 Linux and macOS builds use the system OpenSSL. The macOS archives hold an **unsigned** `CertCheck.app`; sign and
-notarize it yourself. Options: `-Rids` to build a subset, `-BundleId` for the macOS bundle id.
+notarize it yourself. Every archive includes CertCheck's license (`LICENSE.txt`) and the notices of the components it
+contains (`licenses`); in the macOS app they are in `Contents/Resources`. Options: `-Rids` to build a subset, `-BundleId` for the macOS bundle id.
 
 **GitHub releases:** publishing a release on GitHub runs `.github/workflows/release.yml`, which builds the same
 archives with the same Docker build and attaches them, with `SHA256SUMS`, to the release. The release's tag sets the
@@ -245,7 +246,7 @@ List rows until a row is opened.
 
 **Scan list** — The hosts are scanned in parallel, at most 6 at a time, each like a website scan with the page's two
 options (TLS version tests and revocation) and the same 10-second timeout per connection, so a host that doesn't answer
-doesn't hold up the others. Hosts that couldn't be scanned are listed first, then the rest by days left until the
+doesn't hold up the others. A connection that keeps sending data without finishing is stopped after 60 seconds. Hosts that couldn't be scanned are listed first, then the rest by days left until the
 certificate expires, soonest first (hosts whose scan was cancelled come last). Only the list (comments included) and the
 two options are saved, nothing else: the results stay in memory until the list is scanned again or the app closes, and
 there is no history.
@@ -474,6 +475,7 @@ tests/CertCheck.App.Tests    View-model tests and headless UI rendering tests
 scripts/publish-win.ps1      Self-contained Windows build (local .NET SDK)
 scripts/publish-docker.*     Release archives for Windows, macOS and Linux, built in Docker
 Dockerfile, docker/          The Docker build behind publish-docker and the release workflow
+.github/workflows/ci.yml       Runs the tests for every push to main and every pull request
 .github/workflows/release.yml  Builds, tests and attaches the archives when a GitHub release is published
 docs/install/                Install guides: windows.md, macos.md, linux.md
 ```
@@ -491,7 +493,7 @@ bundle), and sockets. DNS queries use the DnsClient library (Apache 2.0, no depe
 dotnet test
 ```
 
-* **Core (1052 tests)**: PEM parsing, certificate and key details, key matching, chain analysis (correct, shuffled,
+* **Core (1065 tests)**: PEM parsing, certificate and key details, key matching, chain analysis (correct, shuffled,
   missing, wrong-version intermediate, unrelated, duplicate, expired, expiring, not-yet-valid, non-CA issuer,
   private root, cross-signed root, self-signed, host names), input parsing, AIA fetching (DER, PEM, PKCS#7),
   PFX building in both profiles, CSR generation and file naming, revocation (OCSP good / revoked / unknown, delegated
@@ -527,10 +529,13 @@ dotnet test
   matching or a different certificate, no STARTTLS, or nothing on the port. The submission ports run against local
   STARTTLS and TLS servers (expired or mismatched certificates, no STARTTLS, a port closed on every server or on one, a
   listener that accepts and drops connections), with port 25 open or blocked.
-* **App (186 tests)**: view models (verify, fetch, revocation, export, scan with CAA and DNSSEC, scan list, generate, redirect, email,
+* **App (190 tests)**: view models (verify, fetch, revocation, export, scan with CAA and DNSSEC, scan list, generate, redirect, email,
   DNS lookup, DNSSEC, shared recent DNS servers, settings) and headless rendering of
   every page in light and dark themes, failing on any binding error. Set `CERTCHECK_SCREENSHOTS=<folder>` to save
   PNG screenshots of each page.
+
+`.github/workflows/ci.yml` runs the suite on Linux and on Windows, with the OpenSSL DLLs the Windows archive bundles, for
+every push to `main` and every pull request.
 
 The suite passes on Windows with OpenSSL 4.1 and on Linux with OpenSSL 3.0 (Ubuntu 24.04) and 3.5.
 
@@ -551,4 +556,5 @@ share it under the terms of that license. It comes with no warranty.
 | [Public Suffix List](https://publicsuffix.org/) | DMARC organizational domains; a copy is embedded | MPL-2.0 |
 
 Mozilla's root list (curl's CA bundle, MPL-2.0) and CCADB's list of CAA identifiers are downloaded at run time and are
-not part of the source or the builds.
+not part of the source or the builds. The full license texts are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt),
+which is included in the release archives; update it when a dependency is added or changes its license.

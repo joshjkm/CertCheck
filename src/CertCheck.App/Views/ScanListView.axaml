@@ -17,13 +17,13 @@
                    PlaceholderText="www.example.com&#x0A;host:8443&#x0A;# comment: one host[:port] per line" />
           <StackPanel Grid.Column="1" Margin="10,0,0,0" Spacing="8" VerticalAlignment="Top">
             <Panel>
-              <Button Classes="accent big" MinWidth="130" Command="{Binding ScanAllCommand}" IsVisible="{Binding !ScanAllCommand.IsRunning}">
+              <Button Classes="accent big" MinWidth="130" Command="{Binding ScanAllCommand}" IsVisible="{Binding !IsBusy}">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <PathIcon Data="{StaticResource IconPlay}" />
                   <TextBlock Text="Scan all" />
                 </StackPanel>
               </Button>
-              <Button Classes="big" MinWidth="130" Command="{Binding ScanAllCancelCommand}" IsVisible="{Binding ScanAllCommand.IsRunning}" Content="Cancel" />
+              <Button Classes="big" MinWidth="130" Command="{Binding CancelCommand}" IsVisible="{Binding IsBusy}" Content="Cancel" />
             </Panel>
             <Button MinWidth="130" Command="{Binding CopyCommand}" ToolTip.Tip="Copy the table as tab-separated text.">
               <StackPanel Orientation="Horizontal" Spacing="7" HorizontalAlignment="Center">
@@ -33,7 +33,7 @@
             </Button>
           </StackPanel>
         </Grid>
-        <ProgressBar IsIndeterminate="True" IsVisible="{Binding ScanAllCommand.IsRunning}" />
+        <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsBusy}" />
         <WrapPanel>
           <CheckBox IsChecked="{Binding ProbeProtocols}" Content="Test TLS 1.0 – 1.3 support" VerticalAlignment="Center" />
           <CheckBox Margin="18,0,0,0" IsChecked="{Binding CheckRevocation}" Content="Check revocation" VerticalAlignment="Center"

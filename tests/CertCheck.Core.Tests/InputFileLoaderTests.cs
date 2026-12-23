@@ -41,4 +41,20 @@ public class InputFileLoaderTests
         Assert.Equal(3, loaded.Messages.Count);
         Assert.Contains(loaded.Messages, m => m.StartsWith("site.pfx"));
     }
+
+    /// <summary>
+    /// Verifies that a PEM PKCS#7 file whose base64 is damaged is reported, and doesn't stop the other files loading.
+    /// </summary>
+    [Fact]
+    public void DamagedPemPkcs7_IsReported_AndOtherFilesStillLoad()
+    {
+        var loaded = InputFileLoader.Load(
+        [
+            ("broken.p7b", Encoding.ASCII.GetBytes("-----BEGIN PKCS7-----\nMIIBa\n-----END PKCS7-----\n")),
+            ("site.crt", Encoding.ASCII.GetBytes(Pki.Leaf.CertPem)),
+        ]);
+
+        Assert.Single(loaded.CertificatePems);
+        Assert.Equal(["broken.p7b: PKCS#7 bundle could not be read."], loaded.Messages);
+    }
 }

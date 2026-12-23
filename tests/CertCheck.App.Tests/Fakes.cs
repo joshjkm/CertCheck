@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using CertCheck.App.Services;
 using CertCheck.Core.Revocation;
+using CertCheck.Core.Tests.Infrastructure;
 
 namespace CertCheck.App.Tests;
 
@@ -160,28 +161,31 @@ public sealed class SilentServer : IDisposable
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     /// <summary>The accepted connections, kept open until disposal; guarded by a lock on the list.</summary>
     private readonly List<TcpClient> _clients = [];
-    /// <summary>The accept loop, which ends when the listener is stopped.</summary>
-    private readonly Task _accepting;
+    /// <summary>The accept loop's thread, which ends when the listener is stopped.</summary>
+    private readonly Thread _accepting;
 
     /// <summary>Starts listening on a free loopback port and accepting connections.</summary>
     public SilentServer()
     {
         _listener.Start();
         Target = $"127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
-        _accepting = AcceptAsync();
+        _accepting = ServerThread.Start("SilentServer accept", Accept);
     }
 
     /// <summary>Gets the server's address as <c>127.0.0.1:port</c>, for use as a scan target.</summary>
     public string Target { get; }
 
-    /// <summary>Accepts connections and keeps them open until the listener is stopped.</summary>
-    private async Task AcceptAsync()
+    /// <summary>
+    /// Accepts connections and keeps them open until the listener is stopped, on a thread of its own (see
+    /// <see cref="ServerThread"/>).
+    /// </summary>
+    private void Accept()
     {
         try
         {
             while (true)
             {
-                var client = await _listener.AcceptTcpClientAsync();
+                var client = _listener.AcceptTcpClient();
                 lock (_clients)
                 {
                     _clients.Add(client);
@@ -198,7 +202,7 @@ public sealed class SilentServer : IDisposable
     public void Dispose()
     {
         _listener.Stop();
-        _accepting.Wait(TimeSpan.FromSeconds(2));
+        _accepting.Join(TimeSpan.FromSeconds(2));
         lock (_clients)
         {
             _clients.ForEach(c => c.Dispose());

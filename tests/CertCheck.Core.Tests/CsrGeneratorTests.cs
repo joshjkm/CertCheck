@@ -151,12 +151,13 @@ public sealed class CsrGeneratorTests : IDisposable
     public void OpenSslConfig_DescribesTheSameRequest()
     {
         var generated = CsrGenerator.Generate(WebRequest(KeyAlgorithm.EcdsaP256));
+        var config = CsrGenerator.BuildOpenSslConfig(generated, "www.example.com");
 
-        Assert.Contains("CN           = www.example.com", generated.OpenSslConfig);
-        Assert.Contains("DNS.4 = *.apps.example.com", generated.OpenSslConfig);
-        Assert.Contains("IP.1 = 10.1.2.3", generated.OpenSslConfig);
-        Assert.Contains("ec_paramgen_curve:P-256", generated.OpenSslConfig);
-        Assert.Contains("extendedKeyUsage = serverAuth", generated.OpenSslConfig);
+        Assert.Contains("CN           = www.example.com", config);
+        Assert.Contains("DNS.4 = *.apps.example.com", config);
+        Assert.Contains("IP.1 = 10.1.2.3", config);
+        Assert.Contains("ec_paramgen_curve:P-256", config);
+        Assert.Contains("extendedKeyUsage = serverAuth", config);
     }
 
     /// <summary>
@@ -166,10 +167,11 @@ public sealed class CsrGeneratorTests : IDisposable
     public void OpenSslConfig_EscapesSpecialCharactersInSubjectValues()
     {
         var generated = CsrGenerator.Generate(WebRequest() with { Organization = "A#1 $Co", OrganizationalUnit = """O'Brien "IT" \ Ops""" });
+        var config = CsrGenerator.BuildOpenSslConfig(generated, "www.example.com");
 
         // Unescaped, '#' would start a comment and '$Co' would be read as a variable when openssl req uses the file.
-        Assert.Contains("""O            = A\#1 \$Co""" + "\n", generated.OpenSslConfig.ReplaceLineEndings("\n"));
-        Assert.Contains("""OU           = O\'Brien \"IT\" \\ Ops""" + "\n", generated.OpenSslConfig.ReplaceLineEndings("\n"));
+        Assert.Contains("""O            = A\#1 \$Co""" + "\n", config.ReplaceLineEndings("\n"));
+        Assert.Contains("""OU           = O\'Brien \"IT\" \\ Ops""" + "\n", config.ReplaceLineEndings("\n"));
         Assert.Contains(new KeyValuePair<string, string>("O", "A#1 $Co"), generated.Info.SubjectParts);
     }
 
@@ -196,6 +198,12 @@ public sealed class CsrGeneratorTests : IDisposable
         Assert.All(first.All, path => Assert.True(File.Exists(path)));
         Assert.Equal(generated.CsrPem, File.ReadAllText(first.CsrPath));
         Assert.Contains("Subject Alternative Names", File.ReadAllText(first.SummaryPath));
+
+        // The commands in the config name the saved files, and don't overwrite the saved private key.
+        var config = File.ReadAllText(second.ConfigPath);
+        Assert.Contains("-config wildcard.example.com_2026-11-17_093015-2.cnf", config);
+        Assert.Contains("openssl req -in wildcard.example.com_2026-11-17_093015-2.csr", config);
+        Assert.Contains("-keyout wildcard.example.com_2026-11-17_093015-2-new.key", config);
 
         if (!OperatingSystem.IsWindows())
         {

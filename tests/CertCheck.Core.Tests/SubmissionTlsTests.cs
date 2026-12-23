@@ -219,21 +219,15 @@ public sealed class SubmissionTlsTests : IDisposable
         // A front end that accepts TCP on any port and closes the connection: nothing speaks TLS behind it.
         var dropper = new TcpListener(IPAddress.Loopback, 0);
         dropper.Start();
-        _ = Task.Run(async () =>
+        ServerThread.Start("dropper", () =>
         {
+            // Ends when the listener is stopped, below.
             while (true)
             {
-                try
-                {
-                    using var client = await dropper.AcceptTcpClientAsync(Ct);
-                    client.Client.LingerState = new LingerOption(true, 0);
-                }
-                catch (Exception)
-                {
-                    return;
-                }
+                using var client = dropper.AcceptTcpClient();
+                client.Client.LingerState = new LingerOption(true, 0);
             }
-        }, Ct);
+        });
 
         try
         {

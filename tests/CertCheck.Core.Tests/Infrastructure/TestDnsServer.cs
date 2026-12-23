@@ -314,8 +314,8 @@ public sealed class TestDnsServer : IDisposable
             }
         }
 
-        _ = Task.Run(UdpLoopAsync);
-        _ = Task.Run(TcpLoopAsync);
+        ServerThread.Start("TestDnsServer UDP", UdpLoop);
+        ServerThread.Start("TestDnsServer TCP accept", TcpLoop);
     }
 
     /// <summary>Gets the zone the server answers from.</summary>
@@ -382,27 +382,31 @@ public sealed class TestDnsServer : IDisposable
     public int QueryCount(string name, DnsRecordType type) =>
         Queries.Count(q => string.Equals(q.Name, name, StringComparison.OrdinalIgnoreCase) && q.Type == type);
 
-    /// <summary>Answers UDP queries until the server stops.</summary>
-    private async Task UdpLoopAsync()
+    /// <summary>
+    /// Answers UDP queries until the server stops (<see cref="Dispose"/> closes the socket, which ends the wait), on a
+    /// thread of its own (see <see cref="ServerThread"/>).
+    /// </summary>
+    private void UdpLoop()
     {
         while (!_stop.IsCancellationRequested)
         {
-            UdpReceiveResult received;
+            byte[] query;
+            var client = new IPEndPoint(IPAddress.Any, 0);
             try
             {
-                received = await _udp.ReceiveAsync(_stop.Token);
+                query = _udp.Receive(ref client);
             }
             catch (Exception)
             {
                 return;
             }
 
-            var response = Answer(received.Buffer, "udp");
+            var response = Answer(query, "udp");
             if (response is not null)
             {
                 try
                 {
-                    await _udp.SendAsync(response, received.RemoteEndPoint, _stop.Token);
+                    _udp.Send(response, response.Length, client);
                 }
                 catch (Exception)
                 {
@@ -413,58 +417,65 @@ public sealed class TestDnsServer : IDisposable
     }
 
     /// <summary>
-    /// Accepts TCP connections until the server stops, answering the length-prefixed queries on each until it closes.
+    /// Accepts TCP connections until the server stops (<see cref="Dispose"/> stops the listener, which ends the wait),
+    /// serving each on its own thread (see <see cref="ServerThread"/>).
     /// </summary>
-    private async Task TcpLoopAsync()
+    private void TcpLoop()
     {
         while (!_stop.IsCancellationRequested)
         {
             Socket socket;
             try
             {
-                socket = await _tcp.AcceptSocketAsync(_stop.Token);
+                socket = _tcp.AcceptSocket();
             }
             catch (Exception)
             {
                 return;
             }
 
-            _ = Task.Run(async () =>
+            ServerThread.Start("TestDnsServer TCP connection", () => ServeTcp(socket));
+        }
+    }
+
+    /// <summary>Answers the length-prefixed queries on one TCP connection until it closes or the server stops.</summary>
+    private void ServeTcp(Socket socket)
+    {
+        using (socket)
+        {
+            try
             {
-                using (socket)
+                // Stopping the server closes the connection, which ends a read in progress.
+                using var closeOnStop = _stop.Token.Register(socket.Dispose);
+                using var stream = new NetworkStream(socket);
+                var lengthBytes = new byte[2];
+                while (true)
                 {
-                    try
+                    stream.ReadExactly(lengthBytes);
+                    var query = new byte[BinaryPrimitives.ReadUInt16BigEndian(lengthBytes)];
+                    stream.ReadExactly(query);
+                    if (StallTcp)
                     {
-                        using var stream = new NetworkStream(socket);
-                        var lengthBytes = new byte[2];
-                        while (true)
-                        {
-                            await stream.ReadExactlyAsync(lengthBytes, _stop.Token);
-                            var query = new byte[BinaryPrimitives.ReadUInt16BigEndian(lengthBytes)];
-                            await stream.ReadExactlyAsync(query, _stop.Token);
-                            if (StallTcp)
-                            {
-                                await Task.Delay(Timeout.Infinite, _stop.Token);
-                            }
-
-                            var response = Answer(query, "tcp");
-                            if (response is null)
-                            {
-                                return;
-                            }
-
-                            var framed = new byte[response.Length + 2];
-                            BinaryPrimitives.WriteUInt16BigEndian(framed, (ushort)response.Length);
-                            response.CopyTo(framed, 2);
-                            await stream.WriteAsync(framed, _stop.Token);
-                        }
+                        _stop.Token.WaitHandle.WaitOne();
+                        return;
                     }
-                    catch (Exception)
+
+                    var response = Answer(query, "tcp");
+                    if (response is null)
                     {
-                        // The connection closed.
+                        return;
                     }
+
+                    var framed = new byte[response.Length + 2];
+                    BinaryPrimitives.WriteUInt16BigEndian(framed, (ushort)response.Length);
+                    response.CopyTo(framed, 2);
+                    stream.Write(framed);
                 }
-            });
+            }
+            catch (Exception)
+            {
+                // The connection closed.
+            }
         }
     }
 

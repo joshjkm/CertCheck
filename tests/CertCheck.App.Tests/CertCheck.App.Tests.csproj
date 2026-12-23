@@ -6,11 +6,23 @@
     <IsTestProject>true</IsTestProject>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!--
+      Tests run in parallel, and each scan blocks thread-pool threads for as long as its connections last (that is how
+      the scanner works). With the default pool (one thread per CPU, then slowly more), the scanner's own work queued
+      behind those waits, such as completing a connect, could sit for a second, failing tests with a 500 ms timeout.
+      Starting with more threads keeps that from happening; they are only created when needed. (The test servers don't
+      use the pool at all: see ServerThread.)
+    -->
+    <ThreadPoolMinThreads>64</ThreadPoolMinThreads>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
-    <PackageReference Include="xunit.v3" />
+    <!--
+      Held at xUnit.net v3 3.x: Avalonia.Headless.XUnit 12.2 requires xunit.v3.extensibility.core [3.2.2, 4.0.0). Drop
+      the override (to Directory.Packages.props' version) once Avalonia.Headless.XUnit accepts 4.x.
+    -->
+    <PackageReference Include="xunit.v3.mtp-off" VersionOverride="3.2.2" />
     <PackageReference Include="xunit.runner.visualstudio" />
     <PackageReference Include="Avalonia.Headless.XUnit" />
     <PackageReference Include="Avalonia.Skia" />

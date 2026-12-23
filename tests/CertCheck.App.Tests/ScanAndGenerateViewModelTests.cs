@@ -135,6 +135,9 @@ public sealed class ScanViewModelTests
     {
         using var server = new TestTlsServer(Pki.Leaf, [Pki.Intermediate]);
         var result = await new TlsScanner(Pki.TrustStore()).ScanAsync(new TlsScanRequest { Target = server.Target, ProbeProtocolVersions = false }, TestContext.Current.CancellationToken);
+        // The client can finish the handshake before the server's side has counted it: wait, so the count checked
+        // below holds only connections made by ShowResult.
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref server.HandshakesCompleted) == 1, TimeSpan.FromSeconds(10)));
         var vm = CreateViewModel();
         vm.ErrorMessage = "old error";
         vm.ShowResult("www.example.test", result);

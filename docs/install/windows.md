@@ -25,6 +25,7 @@ CertCheck is self-contained and portable. .NET and OpenSSL are **already include
 |---|---|
 | `CertCheck.exe` | The application (single file) |
 | `libcrypto-*-x64.dll`, `libssl-*-x64.dll` | The bundled OpenSSL, keep them next to the exe |
+| `LICENSE.txt`, `licenses` | CertCheck's license (GPL v3) and the notices of the components it contains |
 | `OpenSSL-LICENSE.txt` | OpenSSL license (when included in the installer it was taken from) |
 
 ## Requirements

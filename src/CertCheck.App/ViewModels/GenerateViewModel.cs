@@ -264,7 +264,7 @@ public sealed partial class GenerateViewModel : ViewModelBase
             var info = generated.Info;
             CsrDetails.Clear();
             CsrDetails.Add(new DetailRow("Subject", info.Subject));
-            CsrDetails.Add(new DetailRow("Alternative names", string.Join(", ", info.SubjectAlternativeNames.Select(s => s.Replace("DNS:", string.Empty)))));
+            CsrDetails.Add(new DetailRow("Alternative names", string.Join(", ", info.SubjectAlternativeNames.Select(s => GeneralNames.Display(s)))));
             CsrDetails.Add(new DetailRow("Key", info.PublicKey.Description + (request.KeyPassphrase is null ? " (unencrypted)" : " (encrypted, AES-256)")));
             CsrDetails.Add(new DetailRow("Signature", $"{info.SignatureAlgorithm} — {(info.SignatureValid ? "verified by OpenSSL" : "INVALID")}"));
             if (info.PublicKey.ModulusMd5 is not null)

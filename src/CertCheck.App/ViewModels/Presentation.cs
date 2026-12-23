@@ -459,7 +459,7 @@ public sealed partial class ChainItemViewModel : SeverityItem
 
         if (info.SubjectAlternativeNames.Count > 0)
         {
-            rows.Add(new DetailRow("Alternative names", string.Join(", ", info.SubjectAlternativeNames.Select(s => s.Replace("DNS:", string.Empty)))));
+            rows.Add(new DetailRow("Alternative names", string.Join(", ", info.SubjectAlternativeNames.Select(s => GeneralNames.Display(s)))));
         }
 
         if (info.BasicConstraints is not null)

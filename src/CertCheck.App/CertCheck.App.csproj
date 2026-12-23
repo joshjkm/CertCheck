@@ -46,6 +46,29 @@
           ExcludeFromSingleFile="true" Visible="false" />
   </ItemGroup>
 
+  <!--
+    Ship the licenses with every publish. The notices of SkiaSharp and of the .NET runtime come from their packages, so
+    they always match the versions that are published. A missing file fails the publish.
+  -->
+  <Target Name="AddLicensesToPublish" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <_SkiaSharpNative Include="@(NativeCopyLocalItems)" Condition="'%(Filename)' == 'libSkiaSharp'" />
+      <_LicenseFile Include="$(MSBuildThisFileDirectory)..\..\LICENSE" PublishAs="LICENSE.txt" />
+      <_LicenseFile Include="$(MSBuildThisFileDirectory)..\..\THIRD-PARTY-NOTICES.txt" PublishAs="licenses\THIRD-PARTY-NOTICES.txt" />
+      <_LicenseFile Include="@(_SkiaSharpNative->'%(RootDir)%(Directory)..\..\..\THIRD-PARTY-NOTICES.txt')"
+                    PublishAs="licenses\SkiaSharp-THIRD-PARTY-NOTICES.txt" />
+    </ItemGroup>
+    <ItemGroup Condition="'$(SelfContained)' == 'true'">
+      <_DotNetRuntimePack Include="@(ResolvedRuntimePack)" Condition="'%(FrameworkName)' == 'Microsoft.NETCore.App'" />
+      <_LicenseFile Include="@(_DotNetRuntimePack->'%(PackageDirectory)\LICENSE.TXT')" PublishAs="licenses\DOTNET-LICENSE.txt" />
+      <_LicenseFile Include="@(_DotNetRuntimePack->'%(PackageDirectory)\THIRD-PARTY-NOTICES.TXT')" PublishAs="licenses\DOTNET-THIRD-PARTY-NOTICES.txt" />
+    </ItemGroup>
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(_LicenseFile)" RelativePath="%(_LicenseFile.PublishAs)" CopyToPublishDirectory="PreserveNewest"
+                             ExcludeFromSingleFile="true" />
+    </ItemGroup>
+  </Target>
+
   <!-- Keep Release publishes clean: drop native debug symbols that come with the Skia / HarfBuzz packages. -->
   <Target Name="RemoveNativeSymbolsFromPublish" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(Configuration)' == 'Release'">
     <ItemGroup>

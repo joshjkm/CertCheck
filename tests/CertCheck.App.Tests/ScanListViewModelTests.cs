@@ -389,4 +389,25 @@ public sealed class ScanListViewModelTests
         Assert.Null(main.Scan.Status);
         Assert.Empty(main.Scan.RecentTargets);
     }
+
+    /// <summary>Verifies that scanning one row again can be cancelled, which marks the row and frees the page.</summary>
+    [Fact]
+    public async Task Rescan_CanBeCancelled()
+    {
+        using var silent = new SilentServer();
+        var vm = CreateViewModel(TimeSpan.FromMilliseconds(300));
+        vm.ListText = silent.Target;
+        await vm.ScanAllCommand.ExecuteAsync(null);
+        Assert.False(vm.CancelCommand.CanExecute(null));
+
+        vm.Timeout = TimeSpan.FromSeconds(60);
+        var rescan = vm.RescanCommand.ExecuteAsync(Row(vm, silent.Target));
+        Assert.True(vm.CancelCommand.CanExecute(null));
+        vm.CancelCommand.Execute(null);
+        await rescan.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+
+        Assert.Equal(ScanListRowState.Cancelled, Row(vm, silent.Target).State);
+        Assert.False(vm.IsBusy);
+        Assert.True(vm.ScanAllCommand.CanExecute(null));
+    }
 }

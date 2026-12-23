@@ -745,4 +745,70 @@ public sealed class VerifyViewModelTests : IDisposable
 
     /// <summary>Deletes the temporary folder.</summary>
     public void Dispose() => _temp.Dispose();
+
+    /// <summary>Verifies that a damaged PKCS#7 file picked with Open files is reported instead of throwing.</summary>
+    [Fact]
+    public async Task OpenFiles_DamagedPkcs7_IsReported()
+    {
+        var vm = CreateViewModel();
+        _platform.FilesToOpen.Add(new PickedFile("broken.p7b", Encoding.ASCII.GetBytes("-----BEGIN PKCS7-----\nMIIBa\n-----END PKCS7-----\n")));
+
+        await vm.OpenFilesCommand.ExecuteAsync(null);
+
+        Assert.Contains("broken.p7b: PKCS#7 bundle could not be read.", vm.InputMessage);
+    }
+
+    /// <summary>
+    /// Verifies that a download of the missing issuer can be cancelled, leaves the inputs alone and can be run again.
+    /// </summary>
+    [Fact]
+    public async Task FetchMissing_CanBeCancelled_AndRunAgain()
+    {
+        var downloader = new BlockingDownloader(new() { ["http://aia.test.invalid/issuing.crt"] = Pki.Intermediate.Certificate.RawData });
+        var vm = CreateViewModel(downloader);
+        vm.CertificateText = Pki.Leaf.CertPem;
+        await vm.AnalyzeAsync();
+        Assert.False(vm.FetchMissingCancelCommand.CanExecute(null));
+
+        var fetch = vm.FetchMissingCommand.ExecuteAsync(null);
+        await downloader.Started.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+        Assert.True(vm.FetchMissingCancelCommand.CanExecute(null));
+        vm.FetchMissingCancelCommand.Execute(null);
+        await fetch.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+
+        Assert.False(vm.IsFetching);
+        Assert.Equal("Download cancelled.", vm.FetchStatus);
+        Assert.Equal(string.Empty, vm.ChainText);
+        Assert.True(vm.HasResult);
+
+        downloader.Release();
+        await vm.FetchMissingCommand.ExecuteAsync(null);
+        Assert.Contains("BEGIN CERTIFICATE", vm.ChainText);
+    }
+
+    /// <summary>Verifies that a revocation check can be cancelled, keeps the analysis shown and can be run again.</summary>
+    [Fact]
+    public async Task CheckRevocation_CanBeCancelled_AndRunAgain()
+    {
+        var pki = RevocationPki.Instance;
+        var transport = new BlockingRevocationTransport(pki.HealthyTransport(out _, out _));
+        var vm = CreateViewModel(trust: pki.TrustStore(), revocation: transport);
+        vm.CertificateText = pki.Leaf.CertPem;
+        vm.ChainText = pki.Intermediate.CertPem;
+        await vm.AnalyzeAsync();
+
+        var check = vm.CheckRevocationCommand.ExecuteAsync(null);
+        await transport.Started.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+        vm.CheckRevocationCancelCommand.Execute(null);
+        await check.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+
+        Assert.False(vm.IsCheckingRevocation);
+        Assert.Equal("Revocation check cancelled.", vm.FetchStatus);
+        Assert.True(vm.HasResult);
+        Assert.Null(vm.ChainItems[0].Revocation);
+
+        transport.Release();
+        await vm.CheckRevocationCommand.ExecuteAsync(null);
+        Assert.NotNull(vm.ChainItems[0].Revocation);
+    }
 }

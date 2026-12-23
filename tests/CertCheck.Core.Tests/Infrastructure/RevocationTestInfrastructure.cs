@@ -694,7 +694,7 @@ public sealed class MiniHttpServer : IDisposable
     {
         _handler = handler;
         _listener.Start();
-        _ = Task.Run(LoopAsync);
+        ServerThread.Start("MiniHttpServer accept", AcceptLoop);
     }
 
     /// <summary>Gets the server's base URL, e.g. <c>http://127.0.0.1:50123</c>.</summary>
@@ -703,22 +703,25 @@ public sealed class MiniHttpServer : IDisposable
     /// <summary>Gets the requests received, in order; the server locks the list while it adds to it.</summary>
     public List<RecordedRequest> Requests { get; } = [];
 
-    /// <summary>Accepts connections until the server stops, serving each on its own task.</summary>
-    private async Task LoopAsync()
+    /// <summary>
+    /// Accepts connections until the server stops (<see cref="Dispose"/> stops the listener, which ends the wait),
+    /// serving each on its own thread (see <see cref="ServerThread"/>).
+    /// </summary>
+    private void AcceptLoop()
     {
         while (!_stop.IsCancellationRequested)
         {
             Socket socket;
             try
             {
-                socket = await _listener.AcceptSocketAsync(_stop.Token);
+                socket = _listener.AcceptSocket();
             }
             catch (Exception)
             {
                 return;
             }
 
-            _ = Task.Run(() => Serve(socket));
+            ServerThread.Start("MiniHttpServer connection", () => Serve(socket));
         }
     }
 

@@ -277,4 +277,28 @@ public sealed class RedirectCheckerTests : IDisposable
         Assert.False(RedirectChecker.SameUrl(new Uri("https://www.example.com/"), new Uri("http://www.example.com/")));
         Assert.True(RedirectChecker.SameUrl(new Uri("https://www.example.com/"), new Uri("http://www.example.com/"), compareScheme: false));
     }
+
+    /// <summary>
+    /// Verifies that a response that never ends is stopped by the overall deadline: headers that trickle in, and 1xx
+    /// responses without a final one.
+    /// </summary>
+    [Theory]
+    [InlineData("HTTP/1.1 200 OK\r\nX-Slow: ")]
+    [InlineData("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n")]
+    public async Task Probe_ResponseThatNeverEnds_IsStoppedByTheOverallDeadline(string start)
+    {
+        using var server = new TricklingServer(Encoding.ASCII.GetBytes(start));
+        var probe = new HttpProbe(await Resolver(), Pki.TrustStore());
+
+        var request = probe.SendAsync(new HttpProbeRequest
+        {
+            Url = new Uri($"http://www.example.test:{server.Port}/"),
+            Timeout = TimeSpan.FromSeconds(5),
+            OverallTimeout = TimeSpan.FromSeconds(1),
+        }, Ct);
+
+        var error = await Assert.ThrowsAsync<HttpProbeException>(() => request.WaitAsync(TimeSpan.FromSeconds(20), Ct));
+        Assert.Contains("within 1 seconds", error.Message);
+        Assert.Equal(IPAddress.Loopback, error.RemoteAddress);
+    }
 }

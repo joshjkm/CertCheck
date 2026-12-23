@@ -26,6 +26,13 @@ public sealed record HttpProbeRequest
     /// <summary>Gets the time limit for connecting and for each send and receive (default 10 seconds).</summary>
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// Gets the upper bound for the whole request, from connecting to the end of the response, on top of the per-step
+    /// <see cref="Timeout"/>: without it, a server that keeps sending a few bytes could hold the request open forever.
+    /// Default 60 seconds; it does not cover resolving the host.
+    /// </summary>
+    public TimeSpan OverallTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
     /// <summary>Gets how much of the body to read, in bytes (0 reads the headers only).</summary>
     public int MaxBodyBytes { get; init; }
 
@@ -178,10 +185,19 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
 
     /// <summary>
     /// Connects, completes the TLS handshake for HTTPS, then sends the request and reads the response (blocking).
-    /// Cancellation closes the socket to unblock a pending read.
+    /// Cancellation and the overall deadline close the socket to unblock a pending read.
     /// </summary>
-    private HttpProbeResult Send(HttpProbeRequest request, string host, IPAddress[] addresses, bool https, CancellationToken cancellationToken)
+    private HttpProbeResult Send(HttpProbeRequest request, string host, IPAddress[] addresses, bool https, CancellationToken callerToken)
     {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
+        deadline.CancelAfter(request.OverallTimeout);
+        var cancellationToken = deadline.Token;
+
+        // What to throw once cancellationToken is cancelled: the caller's cancellation, else the deadline as a failure.
+        Exception Stopped(HttpTlsInfo? tls, IPAddress? address) => callerToken.IsCancellationRequested
+            ? new OperationCanceledException(callerToken)
+            : new HttpProbeException($"{host} did not complete the response within {request.OverallTimeout.TotalSeconds:0.###} seconds.", tls, address);
+
         var url = request.Url;
         var port = url.Port;
         var stopwatch = Stopwatch.StartNew();
@@ -194,6 +210,10 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
         catch (TlsScanException ex)
         {
             throw new HttpProbeException(ex.Message, inner: ex);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw Stopped(null, null);
         }
 
         using (socket)
@@ -225,9 +245,10 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
                 session.TryShutdown();
                 return result;
             }
-            catch (Exception ex) when (ex is TlsHandshakeException or SocketException or ObjectDisposedException && cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (ex is TlsHandshakeException or SocketException or ObjectDisposedException or OperationCanceledException &&
+                                       cancellationToken.IsCancellationRequested)
             {
-                throw new OperationCanceledException(cancellationToken);
+                throw Stopped(tls, connectedTo);
             }
             catch (TlsHandshakeException ex)
             {

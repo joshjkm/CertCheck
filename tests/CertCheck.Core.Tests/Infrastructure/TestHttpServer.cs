@@ -82,7 +82,7 @@ public sealed class TestHttpServer : IDisposable
 
         _listener = new TcpListener(IPAddress.Loopback, 0);
         _listener.Start();
-        _ = Task.Run(AcceptLoopAsync);
+        ServerThread.Start("TestHttpServer accept", AcceptLoop);
     }
 
     /// <summary>Gets the port the server listens on.</summary>
@@ -124,22 +124,25 @@ public sealed class TestHttpServer : IDisposable
         return this;
     }
 
-    /// <summary>Accepts connections until the server stops, serving each on its own task.</summary>
-    private async Task AcceptLoopAsync()
+    /// <summary>
+    /// Accepts connections until the server stops (<see cref="Dispose"/> stops the listener, which ends the wait),
+    /// serving each on its own thread (see <see cref="ServerThread"/>).
+    /// </summary>
+    private void AcceptLoop()
     {
         while (!_stop.IsCancellationRequested)
         {
             Socket socket;
             try
             {
-                socket = await _listener.AcceptSocketAsync(_stop.Token);
+                socket = _listener.AcceptSocket();
             }
             catch (Exception)
             {
                 return;
             }
 
-            _ = Task.Run(() => Serve(socket));
+            ServerThread.Start("TestHttpServer connection", () => Serve(socket));
         }
     }
 

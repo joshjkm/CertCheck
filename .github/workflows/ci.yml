@@ -1,0 +1,103 @@
+# Builds CertCheck and runs the whole test suite on Linux and Windows for every push to main and every pull request, so
+# a failure shows up before a release is published (release.yml runs the tests again on the release's archives).
+#
+# The Windows tests use the OpenSSL DLLs the Windows archive bundles, taken from the same Docker stage as a release. When
+# that job says the download failed, update the pin in the Dockerfile (its header says how).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+
+jobs:
+  test-linux:
+    name: Test (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install the libraries the UI tests need
+        # Skia, which renders the headless UI tests, needs fontconfig; the runner image normally has it.
+        run: dpkg -s libfontconfig1 >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1; }
+
+      - name: Test
+        run: dotnet test CertCheck.slnx -c Release
+
+  openssl-windows:
+    name: Get the bundled OpenSSL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Take the DLLs from the Docker build
+        run: |
+          set -euo pipefail
+          docker build --target openssl-win --tag openssl-win .
+          container="$(docker create openssl-win)"
+          docker cp "$container:/openssl" openssl
+          docker rm "$container" >/dev/null
+          ls -l openssl
+
+      - name: Upload the DLLs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openssl-windows
+          path: openssl
+          if-no-files-found: error
+          retention-days: 1
+
+  test-windows:
+    name: Test (Windows, bundled OpenSSL)
+    needs: openssl-windows
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download the bundled OpenSSL
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: openssl-windows
+          path: openssl
+
+      - name: Test
+        shell: pwsh
+        run: |
+          $folder = (Resolve-Path openssl).Path
+          # Tests load these, not any OpenSSL installed on the runner.
+          $env:CERTCHECK_OPENSSL_DIR = $folder
+          dotnet test CertCheck.slnx -c Release "-p:OpenSslBinDir=$folder"

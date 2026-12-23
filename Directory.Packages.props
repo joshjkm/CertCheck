@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <AvaloniaVersion>12.1.6</AvaloniaVersion>
+    <AvaloniaVersion>12.2.2</AvaloniaVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="Avalonia" Version="$(AvaloniaVersion)" />
@@ -11,8 +11,14 @@
     <PackageVersion Include="Avalonia.Skia" Version="$(AvaloniaVersion)" />
     <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageVersion Include="DnsClient" Version="1.8.0" />
-    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
-    <PackageVersion Include="xunit.v3" Version="3.2.2" />
-    <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <!--
+      xUnit.net v3, in the flavor without Microsoft Testing Platform: the default xunit.v3 4.x package runs on
+      Microsoft Testing Platform v2, which the .NET 10 SDK's (VSTest) `dotnet test` refuses to run. mtp-off keeps
+      VSTest, so `dotnet test` and Test Explorer work unchanged. CertCheck.App.Tests overrides the version (see there).
+    -->
+    <PackageVersion Include="xunit.v3.mtp-off" Version="4.0.4" />
+    <!-- 4.x runs both xUnit.net v3 4.x and 3.x test projects. -->
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
   </ItemGroup>
 </Project>

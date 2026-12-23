@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using CertCheck.Core.Tests.Infrastructure;
 
 namespace CertCheck.Core.Tests;
@@ -297,4 +298,36 @@ public class CertificateTests
         Assert.Equal(ValidityState.Expired, info.GetValidity(info.NotAfter.AddDays(1)));
         Assert.Equal(ValidityState.NotYetValid, info.GetValidity(info.NotBefore.AddDays(-1)));
     }
+
+    /// <summary>
+    /// Verifies that one DNS entry containing text that looks like a second entry is read, and displayed, as one name.
+    /// </summary>
+    [Fact]
+    public void Info_DnsNameContainingASeparator_StaysOneName()
+    {
+        const string crafted = "evil.test, DNS:www.bank.example";
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=evil.test", key, HashAlgorithmName.SHA256);
+        // GeneralNames ::= SEQUENCE OF GeneralName, with one dNSName ([2] IA5String).
+        var name = System.Text.Encoding.ASCII.GetBytes(crafted);
+        request.CertificateExtensions.Add(new X509Extension("2.5.29.17", [0x30, (byte)(name.Length + 2), 0x82, (byte)name.Length, .. name], false));
+        using var created = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var certificate = OsslCertificate.FromDer(created.RawData);
+
+        Assert.Equal([crafted], certificate.Info.DnsNames);
+        Assert.Equal(["DNS:" + crafted], certificate.Info.SubjectAlternativeNames);
+        Assert.Equal($"\"{crafted}\"", GeneralNames.Display(certificate.Info.SubjectAlternativeNames[0]));
+        Assert.False(certificate.MatchesHost("www.bank.example"));
+    }
+
+    /// <summary>Verifies how alternative names are displayed.</summary>
+    [Theory]
+    [InlineData("DNS:*.example.com", true, "*.example.com")]
+    [InlineData("IP:2001:DB8:0:0:0:0:0:1", true, "IP:2001:DB8:0:0:0:0:0:1")]
+    [InlineData("IP:192.0.2.1", false, "192.0.2.1")]
+    [InlineData("DirName:CN = Other", true, "DirName:CN = Other")]
+    [InlineData("DNS:a b", true, "\"a b\"")]
+    [InlineData("DNS:a\n\"b", true, "\"a\\n\\\"b\"")]
+    public void GeneralNames_Display(string entry, bool includeType, string expected) =>
+        Assert.Equal(expected, GeneralNames.Display(entry, includeType));
 }

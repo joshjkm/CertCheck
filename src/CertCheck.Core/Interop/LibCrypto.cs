@@ -368,6 +368,21 @@ internal static unsafe partial class LibCrypto
     /// <param name="indent">The number of spaces to indent by.</param>
     /// <returns>1 on success, 0 when the extension could not be printed.</returns>
     [LibraryImport(Lib)] internal static partial int X509V3_EXT_print(BioHandle bio, nint extension, CULong flags, int indent);
+    /// <summary>Decodes the value of an extension of a type OpenSSL knows.</summary>
+    /// <param name="extension">The <c>X509_EXTENSION*</c>.</param>
+    /// <returns>
+    /// The decoded value, whose type depends on the extension (a <c>GENERAL_NAMES*</c> for Subject Alternative Name) and
+    /// which the caller frees; zero when it can't be decoded.
+    /// </returns>
+    [LibraryImport(Lib)] internal static partial nint X509V3_EXT_d2i(nint extension);
+    /// <summary>Prints one general name to a BIO, e.g. <c>DNS:www.example.com</c>.</summary>
+    /// <param name="bio">The BIO to write to.</param>
+    /// <param name="name">The <c>GENERAL_NAME*</c>.</param>
+    /// <returns>1 on success.</returns>
+    [LibraryImport(Lib)] internal static partial int GENERAL_NAME_print(BioHandle bio, nint name);
+    /// <summary>Frees a list of general names and its elements.</summary>
+    /// <param name="names">The <c>GENERAL_NAMES*</c>; zero is ignored.</param>
+    [LibraryImport(Lib)] internal static partial void GENERAL_NAMES_free(nint names);
     /// <summary>Returns the NID of the signature algorithm of a certificate.</summary>
     /// <param name="x">The certificate.</param>
     /// <returns>The NID, or 0 (<c>NID_undef</c>) when unknown.</returns>

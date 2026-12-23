@@ -5,11 +5,19 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!--
+      Tests run in parallel, and each scan blocks thread-pool threads for as long as its connections last (that is how
+      the scanner works). With the default pool (one thread per CPU, then slowly more), the scanner's own work queued
+      behind those waits, such as completing a connect, could sit for a second, failing tests with a 500 ms timeout.
+      Starting with more threads keeps that from happening; they are only created when needed. (The test servers don't
+      use the pool at all: see ServerThread.)
+    -->
+    <ThreadPoolMinThreads>64</ThreadPoolMinThreads>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
-    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.v3.mtp-off" />
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
 
