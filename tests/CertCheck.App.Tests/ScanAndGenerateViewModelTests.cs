@@ -123,7 +123,7 @@ public sealed class ScanViewModelTests
         Assert.Equal("ROOT CA · NOT SENT", vm.ServedItems[2].RoleLabel);
         Assert.Equal([true, true, false], vm.ServedItems.Select(i => i.ShowConnector));
         Assert.Contains("Sent #1", vm.ServedItems[0].Badges);
-        Assert.Contains(vm.ConnectionRows, r => r.Label == "Protocol" && r.Value.StartsWith("TLSv1."));
+        Assert.Contains(vm.ConnectionRows, r => r.Label == "Protocol" && r.Value.StartsWith("TLSv1.", StringComparison.Ordinal));
         Assert.Equal(4, vm.Protocols.Count);
         Assert.Contains(server.Target, vm.RecentTargets);
         Assert.Contains(server.Target, _settings.Settings.RecentScanTargets);
@@ -214,6 +214,32 @@ public sealed class ScanViewModelTests
         Assert.False(vm.HasCorrectedChain);
         Assert.Null(vm.Status);
         Assert.Equal(good.Target, vm.ResultTitle);
+    }
+
+    /// <summary>
+    /// Verifies that a download of missing certificates can be cancelled, keeps the result shown and can be run again.
+    /// </summary>
+    [Fact]
+    public async Task MissingCertificatesDownload_CanBeCancelled_AndRunAgain()
+    {
+        using var broken = new TestTlsServer(Pki.Leaf, []);
+        var downloader = new BlockingDownloader(new() { ["http://aia.test.invalid/issuing.crt"] = Pki.Intermediate.Certificate.RawData });
+        var vm = CreateViewModel(downloader);
+        vm.ShowResult(broken.Target, await StoredScan(broken));
+
+        var fetch = vm.FetchMissingCommand.ExecuteAsync(null);
+        await downloader.Started.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+        vm.FetchMissingCancelCommand.Execute(null);
+        await fetch.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+
+        Assert.False(vm.IsFetching);
+        Assert.Equal("Download cancelled.", vm.Status);
+        Assert.True(vm.HasResult);
+        Assert.False(vm.HasCorrectedChain);
+
+        downloader.Release();
+        await vm.FetchMissingCommand.ExecuteAsync(null);
+        Assert.True(vm.HasCorrectedChain);
     }
 
     /// <summary>Verifies that a certificate download ending while a new scan connects is ignored.</summary>

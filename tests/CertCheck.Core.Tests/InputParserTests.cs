@@ -62,7 +62,7 @@ public class InputParserTests
 
         using var input = InputParser.Parse("not a certificate", truncated, null, null);
 
-        Assert.Contains(input.Findings, f => f.Code == FindingCode.InputParseError && f.Title.StartsWith("Certificate:"));
+        Assert.Contains(input.Findings, f => f.Code == FindingCode.InputParseError && f.Title.StartsWith("Certificate:", StringComparison.Ordinal));
         Assert.Contains(input.Findings, f => f.Code == FindingCode.InputParseError && f.Title.Contains("incomplete"));
         Assert.Empty(input.Certificates);
     }

@@ -184,23 +184,10 @@ public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertif
     /// <summary>Returns the DER SubjectPublicKeyInfo, which a TLSA record with selector 1 matches.</summary>
     /// <returns>The DER bytes.</returns>
     /// <exception cref="OpenSslException">The public key could not be decoded or encoded.</exception>
-    public unsafe byte[] SubjectPublicKeyInfoDer()
+    public byte[] SubjectPublicKeyInfoDer()
     {
         using var key = LibCrypto.X509_get_pubkey(_handle);
-        var length = key.IsInvalid ? 0 : LibCrypto.i2d_PUBKEY(key, null);
-        if (length <= 0)
-        {
-            throw OpenSslException.FromErrorQueue("Unable to encode the public key");
-        }
-
-        var buffer = new byte[length];
-        fixed (byte* p = buffer)
-        {
-            var cursor = p;
-            LibCrypto.i2d_PUBKEY(key, &cursor);
-        }
-
-        return buffer;
+        return key.IsInvalid ? throw OpenSslException.FromErrorQueue("Unable to encode the public key") : OsslNative.PublicKeyDer(key);
     }
 
     // ---- Relationships ----

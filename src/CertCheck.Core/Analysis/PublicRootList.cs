@@ -12,7 +12,7 @@ namespace CertCheck.Core.Analysis;
 /// roots and, on Windows, as candidate roots for Windows to confirm. It is never a trust anchor on its own: a chain
 /// counts as trusted only when this computer trusts its root.
 /// </summary>
-public sealed partial class PublicRootList : IDisposable
+public sealed partial class PublicRootList : DataFileList, IDisposable
 {
     /// <summary>
     /// The default fewest roots of a valid bundle. The bundle had 118 roots in November 2026; far fewer means a
@@ -51,13 +51,8 @@ public sealed partial class PublicRootList : IDisposable
     /// </summary>
     public DateTimeOffset? MozillaDate { get; }
 
-    /// <summary>
-    /// Gets the file the list was loaded from, or null. Set once, when a downloaded list has been saved.
-    /// </summary>
-    public string? Location { get; internal set; }
-
     /// <summary>Gets the display name, e.g. "Mozilla's root list (curl CA bundle of 2026-11-05)".</summary>
-    public string Description => MozillaDate is { } date
+    public override string Description => MozillaDate is { } date
         ? $"Mozilla's root list (curl CA bundle of {FormatDate(date)})"
         : "Mozilla's root list (curl CA bundle)";
 

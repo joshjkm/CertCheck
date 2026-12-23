@@ -59,10 +59,10 @@ public sealed class PublicSuffixListUpdaterTests : IDisposable
 
         Assert.Same(OldBuiltIn, local);
         Assert.True(update.Downloaded);
-        Assert.Equal(Path.Combine(fallback, PublicSuffixListUpdater.FileName), update.List.Location);
-        Assert.Equal(12, update.List.RuleCount);
+        Assert.Equal(Path.Combine(fallback, PublicSuffixListUpdater.FileName), update.List!.Location);
+        Assert.Equal(12, update.List!.RuleCount);
         Assert.Equal(new Uri("https://psl.test.invalid/list.dat"), Assert.Single(http.Requests));
-        Assert.Equal(_time.GetUtcNow().UtcDateTime, File.GetLastWriteTimeUtc(update.List.Location!));
+        Assert.Equal(_time.GetUtcNow().UtcDateTime, File.GetLastWriteTimeUtc(update.List!.Location!));
         Assert.StartsWith("Downloaded Public Suffix List of 2026-12-01", update.Message);
     }
 
@@ -118,8 +118,8 @@ public sealed class PublicSuffixListUpdaterTests : IDisposable
         var update = await updater.UpdateAsync(local, Ct);
 
         Assert.True(update.Downloaded);
-        Assert.Equal(path, update.List.Location);
-        Assert.Null(update.List.OrganizationalDomain("example.net"));
+        Assert.Equal(path, update.List!.Location);
+        Assert.Null(update.List!.OrganizationalDomain("example.net"));
         Assert.Equal(NewerList, await File.ReadAllBytesAsync(path, Ct));
         Assert.Equal(_time.GetUtcNow().UtcDateTime, File.GetLastWriteTimeUtc(path));
         Assert.Empty(Directory.GetFiles(_folder, "*.tmp"));

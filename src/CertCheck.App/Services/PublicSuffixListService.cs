@@ -1,4 +1,3 @@
-using CertCheck.Core;
 using CertCheck.Core.Dns;
 
 namespace CertCheck.App.Services;
@@ -25,26 +24,7 @@ public static class PublicSuffixListService
     /// background thread.
     /// </param>
     /// <param name="cancellationToken">Cancels the check for a newer copy.</param>
-    public static async Task LoadAndUpdateAsync(Action<string> report, CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            using var client = new HttpClient(DnsHttpHandler.Create()) { Timeout = TimeSpan.FromSeconds(60) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd(ProductInfo.UserAgent);
-            var updater = new PublicSuffixListUpdater(PublicRootListService.Folders, client);
-
-            var local = updater.LoadLocal();
-            _current = local;
-            report($"{local.Description}{(local.Location is null ? string.Empty : $": {local.Location}")}");
-
-            var update = await updater.UpdateAsync(local, cancellationToken).ConfigureAwait(false);
-            _current = update.List;
-            report(update.Message);
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Nothing awaits this task, so the failure is reported rather than lost. The next start tries again.
-            report($"The Public Suffix List could not be loaded or updated: {ex.Message}");
-        }
-    }
+    public static Task LoadAndUpdateAsync(Action<string> report, CancellationToken cancellationToken = default) =>
+        DataFileService.LoadAndUpdateAsync(client => new PublicSuffixListUpdater(PublicRootListService.Folders, client), TimeSpan.FromSeconds(60),
+            "The Public Suffix List", list => _current = list, (_, message) => report(message), cancellationToken);
 }

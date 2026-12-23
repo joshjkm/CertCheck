@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -53,7 +54,7 @@ internal static unsafe class OsslNative
     /// <param name="data">The bytes.</param>
     /// <returns>The hex text; empty for no bytes.</returns>
     internal static string ColonHex(ReadOnlySpan<byte> data) =>
-        data.IsEmpty ? string.Empty : string.Join(":", data.ToArray().Select(b => b.ToString("X2")));
+        data.IsEmpty ? string.Empty : string.Join(":", data.ToArray().Select(b => b.ToString("X2", CultureInfo.InvariantCulture)));
 
     /// <summary>Copies the raw bytes of an ASN.1 string.</summary>
     /// <param name="asn1String">The <c>ASN1_STRING*</c>; zero is allowed.</param>

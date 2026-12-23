@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using CertCheck.Core.Dns;
@@ -227,7 +228,7 @@ public sealed class RedirectCheckerTests : IDisposable
     public async Task TooManyRedirects_StopAtTheLimit()
     {
         using var http = new TestHttpServer();
-        http.Routes["*"] = r => TestHttpResponse.Redirect(302, "/r" + (int.Parse(r.Target.Length > 2 ? r.Target[2..] : "0") + 1));
+        http.Routes["*"] = r => TestHttpResponse.Redirect(302, "/r" + (int.Parse(r.Target.Length > 2 ? r.Target[2..] : "0", CultureInfo.InvariantCulture) + 1));
         var checker = await Checker();
         var result = await checker.CheckAsync(new RedirectCheckRequest { Url = http.Url("www.example.test", "/r0"), MaxRedirects = 3 }, Ct);
         Assert.Contains(result.Findings, f => f.Code == FindingCode.RedirectTooMany);

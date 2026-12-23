@@ -792,8 +792,9 @@ public sealed partial class ScanViewModel : ViewModelBase
     /// Downloads the missing issuer certificates from their AIA addresses and offers the corrected chain, unless the
     /// chain they complete breaks a path length limit or another result is shown by the time the download ends.
     /// </summary>
-    [RelayCommand]
-    private async Task FetchMissingAsync()
+    /// <param name="cancellationToken">Cancels the download; the result shown stays as it is.</param>
+    [RelayCommand(IncludeCancelCommand = true)]
+    private async Task FetchMissingAsync(CancellationToken cancellationToken)
     {
         var shown = _result;
         var analysis = shown?.Analysis;
@@ -818,7 +819,7 @@ public sealed partial class ScanViewModel : ViewModelBase
             var (pems, log, reachedTrusted, problem) = await Task.Run(async () =>
             {
                 using var certificate = OsslCertificate.FromPem(start.Pem);
-                var fetched = await new IntermediateFetcher(_downloader, trustStore).FetchAsync(certificate);
+                var fetched = await new IntermediateFetcher(_downloader, trustStore).FetchAsync(certificate, cancellationToken);
                 try
                 {
                     var downloads = fetched.Certificates.Where(c => !c.Info.IsSelfSigned).ToList();
@@ -829,7 +830,7 @@ public sealed partial class ScanViewModel : ViewModelBase
                 {
                     fetched.Certificates.ToList().ForEach(c => c.Dispose());
                 }
-            });
+            }, cancellationToken);
 
             if (Superseded())
             {
@@ -863,6 +864,10 @@ public sealed partial class ScanViewModel : ViewModelBase
         catch (Exception) when (Superseded())
         {
             // Another result is shown now: the download's failure doesn't belong to it.
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            Status = "Download cancelled.";
         }
         catch (Exception ex)
         {

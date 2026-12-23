@@ -54,8 +54,18 @@ public sealed record PfxContents(
 /// <summary>Creates and inspects PKCS#12 (PFX) files with OpenSSL.</summary>
 public static unsafe class PfxBuilder
 {
-    /// <summary>Iteration count for the encryption key derivation and the MAC (OpenSSL's default, 2048).</summary>
-    private const int Iterations = 2048;
+    /// <summary>
+    /// Iteration count of <see cref="PfxCompatibility.Modern"/> for the encryption key derivations and the MAC. Higher
+    /// slows down guessing the password of a stolen PFX, but importers limit it: .NET's X509CertificateLoader refuses
+    /// more than 300,000 by default.
+    /// </summary>
+    internal const int ModernIterations = 100_000;
+
+    /// <summary>
+    /// Iteration count of <see cref="PfxCompatibility.Legacy"/> (OpenSSL's default): the systems it is for are old or
+    /// slow, and 3DES with SHA-1 stays weak whatever the count.
+    /// </summary>
+    internal const int LegacyIterations = 2048;
 
     /// <summary>
     /// Builds a password-protected PFX from the key, certificate and chain, with a SHA-256 MAC for
@@ -85,16 +95,18 @@ public static unsafe class PfxBuilder
             ? LibCrypto.NID_aes_256_cbc
             : LibCrypto.NID_pbe_WithSHA1And3_Key_TripleDES_CBC;
 
+        var iterations = request.Compatibility == PfxCompatibility.Modern ? ModernIterations : LegacyIterations;
+
         // mac_iter = -1 omits the MAC so it can be added explicitly with a known digest below.
         using var p12 = LibCrypto.PKCS12_create(request.Password, string.IsNullOrWhiteSpace(request.FriendlyName) ? null : request.FriendlyName,
-            request.PrivateKey.Handle, request.Certificate.Handle, ca, nid, nid, Iterations, -1, 0);
+            request.PrivateKey.Handle, request.Certificate.Handle, ca, nid, nid, iterations, -1, 0);
         if (p12.IsInvalid)
         {
             throw OpenSslException.FromErrorQueue("Unable to create the PFX");
         }
 
         var md = request.Compatibility == PfxCompatibility.Modern ? LibCrypto.EVP_sha256() : LibCrypto.EVP_sha1();
-        if (LibCrypto.PKCS12_set_mac(p12, request.Password, -1, 0, 0, Iterations, md) != 1)
+        if (LibCrypto.PKCS12_set_mac(p12, request.Password, -1, 0, 0, iterations, md) != 1)
         {
             throw OpenSslException.FromErrorQueue("Unable to add the PFX integrity MAC");
         }

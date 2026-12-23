@@ -119,6 +119,7 @@
                       <TextBlock Text="Fetch missing &amp; build corrected chain" />
                     </StackPanel>
                   </Button>
+                  <Button Command="{Binding FetchMissingCancelCommand}" IsVisible="{Binding IsFetching}" Margin="0,0,8,6" Content="Cancel download" />
                   <Button Command="{Binding SendToVerifyCommand}" Margin="0,0,8,6"
                           ToolTip.Tip="Open this chain on the Verify page, add the private key and build a PFX.">
                     <StackPanel Orientation="Horizontal" Spacing="7">

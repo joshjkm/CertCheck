@@ -1,6 +1,4 @@
-using CertCheck.Core;
 using CertCheck.Core.Analysis;
-using CertCheck.Core.Dns;
 
 namespace CertCheck.App.Services;
 
@@ -25,29 +23,7 @@ public static class CaaIdentifierService
     /// fails. May be called on a background thread.
     /// </param>
     /// <param name="cancellationToken">Cancels the check for a newer copy.</param>
-    public static async Task LoadAndUpdateAsync(Action<CaaIdentifierList?, string> report, CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            using var client = new HttpClient(DnsHttpHandler.Create()) { Timeout = TimeSpan.FromSeconds(60) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd(ProductInfo.UserAgent);
-            var updater = new CaaIdentifierUpdater(PublicRootListService.Folders, client);
-
-            var local = updater.LoadLocal();
-            if (local is not null)
-            {
-                _current = local;
-                report(local, $"{local.Description}: {local.Location}");
-            }
-
-            var update = await updater.UpdateAsync(local, cancellationToken).ConfigureAwait(false);
-            _current = update.List;
-            report(update.List, update.Message);
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Nothing awaits this task, so the failure is reported rather than lost. The next start tries again.
-            report(_current, $"CCADB's CAA identifiers could not be loaded or updated: {ex.Message}");
-        }
-    }
+    public static Task LoadAndUpdateAsync(Action<CaaIdentifierList?, string> report, CancellationToken cancellationToken = default) =>
+        DataFileService.LoadAndUpdateAsync(client => new CaaIdentifierUpdater(PublicRootListService.Folders, client), TimeSpan.FromSeconds(60),
+            "CCADB's CAA identifiers", list => _current = list, report, cancellationToken);
 }

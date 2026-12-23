@@ -75,6 +75,23 @@ public sealed class PfxTests : IDisposable
     }
 
     /// <summary>
+    /// Verifies the iteration count of both key derivations (key and certificates) and the MAC: high for the modern
+    /// profile, OpenSSL's old default for systems that need the legacy one.
+    /// </summary>
+    [Theory]
+    [InlineData(PfxCompatibility.Modern, new byte[] { 0x02, 0x03, 0x01, 0x86, 0xA0 })] // INTEGER 100000
+    [InlineData(PfxCompatibility.Legacy, new byte[] { 0x02, 0x02, 0x08, 0x00 })] // INTEGER 2048
+    public void Build_UsesTheIterationCountOfTheProfile(PfxCompatibility compatibility, byte[] iterations)
+    {
+        using var leaf = Pki.Leaf.ToOssl();
+        using var key = Pki.Leaf.ToOsslKey();
+
+        var pfx = PfxBuilder.Build(Request(leaf, key, [], compatibility));
+
+        Assert.Equal(3, pfx.AsSpan().Count(iterations));
+    }
+
+    /// <summary>
     /// Verifies that reading a PFX with the wrong password throws <see cref="PassphraseRequiredException"/>.
     /// </summary>
     [Fact]

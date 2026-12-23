@@ -49,7 +49,7 @@ internal sealed class BioHandle : OsslHandle
     /// <inheritdoc />
     protected override bool ReleaseHandle()
     {
-        LibCrypto.BIO_free(handle);
+        _ = LibCrypto.BIO_free(handle);
         return true;
     }
 }

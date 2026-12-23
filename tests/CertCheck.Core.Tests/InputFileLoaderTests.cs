@@ -39,7 +39,7 @@ public class InputFileLoaderTests
 
         Assert.Empty(loaded.CertificatePems);
         Assert.Equal(3, loaded.Messages.Count);
-        Assert.Contains(loaded.Messages, m => m.StartsWith("site.pfx"));
+        Assert.Contains(loaded.Messages, m => m.StartsWith("site.pfx", StringComparison.Ordinal));
     }
 
     /// <summary>

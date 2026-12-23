@@ -21,7 +21,7 @@ public sealed record CaaIdentifierEntry(string KeyId, IReadOnlyList<string> Name
 /// Identifier, which a certificate it issued names in its Authority Key Identifier. Used only to match CAA records,
 /// never as a trust input.
 /// </summary>
-public sealed partial class CaaIdentifierList
+public sealed partial class CaaIdentifierList : DataFileList
 {
     /// <summary>
     /// The default fewest usable rows of a valid report. The report had 3,735 rows on 2026-11-25; far fewer means a
@@ -53,13 +53,8 @@ public sealed partial class CaaIdentifierList
     /// <summary>Gets the number of distinct CA keys.</summary>
     public int KeyCount => _byKeyId.Count;
 
-    /// <summary>
-    /// Gets the file the list was loaded from, or null. Set once, when a downloaded list has been saved.
-    /// </summary>
-    public string? Location { get; internal set; }
-
     /// <summary>Gets the display name, e.g. "CCADB CAA identifiers (3,735 CA certificates)".</summary>
-    public string Description => $"CCADB CAA identifiers ({RowCount.ToString("N0", CultureInfo.InvariantCulture)} CA certificates)";
+    public override string Description => $"CCADB CAA identifiers ({RowCount.ToString("N0", CultureInfo.InvariantCulture)} CA certificates)";
 
     /// <summary>Loads a saved report.</summary>
     /// <param name="path">The report file.</param>

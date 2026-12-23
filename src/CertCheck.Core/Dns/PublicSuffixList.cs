@@ -1,6 +1,7 @@
 using System.Globalization;
-using System.Text;
 using System.Text.RegularExpressions;
+using System.Text;
+using CertCheck.Core.Analysis;
 
 namespace CertCheck.Core.Dns;
 
@@ -15,7 +16,7 @@ namespace CertCheck.Core.Dns;
 /// label, an exception rule (<c>!www.ck</c>) overrides every other rule, and a name that no rule matches has its
 /// top-level label as its public suffix. Instances are immutable and safe to share between threads.
 /// </remarks>
-public sealed partial class PublicSuffixList
+public sealed partial class PublicSuffixList : DataFileList
 {
     /// <summary>
     /// The fewest rules a valid list has; a download with fewer is treated as damaged. The list had 10,590 rules in
@@ -65,17 +66,14 @@ public sealed partial class PublicSuffixList
     /// <summary>Gets when the list was published, from its <c>VERSION</c> line; null when it has none.</summary>
     public DateTimeOffset? Published { get; }
 
-    /// <summary>Gets the file the list was loaded from; null for the built-in copy.</summary>
-    public string? Location { get; internal set; }
-
     /// <summary>Gets a value indicating whether this is the copy built into CertCheck.</summary>
     public bool IsBuiltIn { get; private init; }
 
     /// <summary>
     /// Gets a short description for the user, e.g. "Public Suffix List of 2026-12-11 (10,590 rules)".
     /// </summary>
-    public string Description =>
-        $"Public Suffix List{(Published is { } date ? $" of {date:yyyy-MM-dd}" : string.Empty)} " +
+    public override string Description =>
+        $"Public Suffix List{(Published is { } date ? $" of {PublicRootList.FormatDate(date)}" : string.Empty)} " +
         $"({RuleCount.ToString("N0", CultureInfo.InvariantCulture)} rules{(IsBuiltIn ? ", built in" : string.Empty)})";
 
     /// <summary>Matches the <c>// VERSION: 2026-12-11_12-59-20_UTC</c> line near the top of the list.</summary>

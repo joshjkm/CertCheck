@@ -1035,7 +1035,7 @@ public class ChainAnalyzerTests
         var analysis = Analyze([Pki.Leaf, Pki.Intermediate, .. copies], options: ServerSent, trustStore: store);
 
         Assert.Equal([Pki.Leaf.Sha256, Pki.Intermediate.Sha256, unresolved.Sha256], ChainOf(analysis));
-        Assert.Contains(analysis.Findings, f => f.Code == FindingCode.MissingIntermediate && f.Title.EndsWith("CertCheck Unknown Cross-Signing CA"));
+        Assert.Contains(analysis.Findings, f => f.Code == FindingCode.MissingIntermediate && f.Title.EndsWith("CertCheck Unknown Cross-Signing CA", StringComparison.Ordinal));
         Assert.True(Assert.Single(analysis.CrossSignedPaths).ExceedsPathLength);
         AssertNoPathLengthError(analysis);
     }

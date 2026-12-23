@@ -891,7 +891,7 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
         /// Explains why no signature over <paramref name="what"/> is valid, from the most telling failure (an expired
         /// signature first).
         /// </summary>
-        private string SignatureFailure(string what, List<SignatureInfo> infos, ZoneLink? zone)
+        private static string SignatureFailure(string what, List<SignatureInfo> infos, ZoneLink? zone)
         {
             if (infos.Count == 0)
             {

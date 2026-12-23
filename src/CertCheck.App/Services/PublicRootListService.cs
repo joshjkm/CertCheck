@@ -1,6 +1,4 @@
-using CertCheck.Core;
 using CertCheck.Core.Analysis;
-using CertCheck.Core.Dns;
 
 namespace CertCheck.App.Services;
 
@@ -25,34 +23,7 @@ public static class PublicRootListService
     /// fails. May be called on a background thread.
     /// </param>
     /// <param name="cancellationToken">Cancels the check for a newer copy.</param>
-    public static async Task LoadAndUpdateAsync(InMemoryTrustStore store, Action<PublicRootList?, string> report,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            using var client = new HttpClient(DnsHttpHandler.Create()) { Timeout = TimeSpan.FromSeconds(30) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd(ProductInfo.UserAgent);
-            var updater = new CaBundleUpdater(Folders, client);
-
-            var local = updater.LoadLocal();
-            if (local is not null)
-            {
-                store.UsePublicRoots(local);
-                report(local, $"{local.Description}: {local.Location}");
-            }
-
-            var update = await updater.UpdateAsync(local, cancellationToken).ConfigureAwait(false);
-            if (!ReferenceEquals(update.List, local))
-            {
-                store.UsePublicRoots(update.List);
-            }
-
-            report(update.List, update.Message);
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Nothing awaits this task, so the failure is reported rather than lost. The next start tries again.
-            report(store.PublicRoots, $"Mozilla's root list could not be loaded or updated: {ex.Message}");
-        }
-    }
+    public static Task LoadAndUpdateAsync(InMemoryTrustStore store, Action<PublicRootList?, string> report, CancellationToken cancellationToken = default) =>
+        DataFileService.LoadAndUpdateAsync(client => new CaBundleUpdater(Folders, client), TimeSpan.FromSeconds(30), "Mozilla's root list",
+            store.UsePublicRoots, report, cancellationToken);
 }

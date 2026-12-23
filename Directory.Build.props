@@ -8,6 +8,8 @@
     <Product>CertCheck</Product>
     <Version>1.0.42</Version>
     <Deterministic>true</Deterministic>
+    <!-- The .NET code analysis rules, fixed to one version so a new SDK adds no warnings. Exceptions: .editorconfig. -->
+    <AnalysisLevel>10.0-recommended</AnalysisLevel>
     <!--
       The repository uses Git's SHA-256 object format, and the SDK's built-in SourceLink rejects its 64-digit commit
       hashes ("SourceRoot.RevisionId ... is not a valid commit hash"), failing every build of a clone whose remote is

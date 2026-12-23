@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
@@ -218,10 +219,10 @@ public sealed class TestHttpServer : IDisposable
             : new TestHttpResponse(404, "Not Found", [new("Content-Type", "text/plain")], "not found");
 
         var text = new StringBuilder();
-        text.Append($"HTTP/1.1 {response.Status} {response.Reason}\r\n");
+        text.Append(CultureInfo.InvariantCulture, $"HTTP/1.1 {response.Status} {response.Reason}\r\n");
         foreach (var (name, value) in response.Headers)
         {
-            text.Append($"{name}: {value}\r\n");
+            text.Append(CultureInfo.InvariantCulture, $"{name}: {value}\r\n");
         }
 
         var body = Encoding.UTF8.GetBytes(response.Body);

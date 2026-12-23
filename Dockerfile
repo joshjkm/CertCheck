@@ -42,7 +42,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
-COPY global.json Directory.Build.props Directory.Packages.props LICENSE THIRD-PARTY-NOTICES.txt ./
+COPY global.json .editorconfig Directory.Build.props Directory.Packages.props LICENSE THIRD-PARTY-NOTICES.txt ./
 COPY src/ src/
 COPY docker/package.sh docker/package.sh
 COPY --from=openssl-win /openssl /openssl

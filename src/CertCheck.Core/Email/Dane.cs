@@ -175,7 +175,7 @@ public static class TlsaMatcher
             // trusted even when it is not a self-signed root (partial chain).
             LibCrypto.X509_STORE_CTX_set_purpose(ctx, LibCrypto.X509_PURPOSE_SSL_SERVER);
             var parameters = LibCrypto.X509_STORE_CTX_get0_param(ctx);
-            LibCrypto.X509_VERIFY_PARAM_set_flags(parameters, new CULong((nuint)LibCrypto.X509_V_FLAG_PARTIAL_CHAIN));
+            _ = LibCrypto.X509_VERIFY_PARAM_set_flags(parameters, new CULong((nuint)LibCrypto.X509_V_FLAG_PARTIAL_CHAIN));
             LibCrypto.X509_VERIFY_PARAM_set_time(parameters, now.ToUnixTimeSeconds());
             if (LibCrypto.X509_verify_cert(ctx) == 1)
             {

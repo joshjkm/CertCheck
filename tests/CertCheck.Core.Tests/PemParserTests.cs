@@ -28,7 +28,7 @@ public class PemParserTests
     public void Parse_RepairsCrLfIndentationAndUnwrappedBase64()
     {
         var pem = StandardPki.Instance.Leaf.CertPem;
-        var body = string.Concat(pem.Split('\n').Where(l => l.Length > 0 && !l.StartsWith("-----")));
+        var body = string.Concat(pem.Split('\n').Where(l => l.Length > 0 && !l.StartsWith("-----", StringComparison.Ordinal)));
         var mangled = "   -----BEGIN CERTIFICATE-----\r\n" + "\t" + body + "  \r\n   -----END CERTIFICATE-----   ";
 
         var block = Assert.Single(PemParser.Parse(mangled));

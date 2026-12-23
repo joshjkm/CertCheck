@@ -1,3 +1,4 @@
+using System.Globalization;
 using CertCheck.App.ViewModels;
 using CertCheck.Core.Analysis;
 using CertCheck.Core.Tests.Infrastructure;
@@ -35,7 +36,7 @@ public sealed class ScanListRowViewModelTests
         Assert.Equal("OK", row.ResultText);
         Assert.Equal("OK", row.ChainText);
         Assert.False(row.HasChainProblem);
-        Assert.StartsWith(result.ServedCertificates[0].NotAfter.UtcDateTime.ToString("yyyy-MM-dd") + " (", row.ExpiresText);
+        Assert.StartsWith(result.ServedCertificates[0].NotAfter.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " (", row.ExpiresText);
         Assert.EndsWith($"({row.DaysRemaining} d)", row.ExpiresText);
     }
 

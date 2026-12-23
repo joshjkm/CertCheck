@@ -11,7 +11,9 @@ using CommunityToolkit.Mvvm.Input;
 namespace CertCheck.App.ViewModels;
 
 /// <summary>"Verify &amp; Build PFX": checks a certificate, chain and key, and exports a PFX.</summary>
+#pragma warning disable CA1001 // Lives as long as the application, so its cancellation sources are never left behind.
 public sealed partial class VerifyViewModel : ViewModelBase
+#pragma warning restore CA1001
 {
     private readonly IPlatformServices _platform;
     private readonly ISettingsStore _settings;

@@ -94,8 +94,8 @@ public static partial class PemParser
         }
 
         var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
-        var complete = BlockRegex().Matches(normalized).Count;
-        return BeginRegex().Matches(normalized).Count > complete || EndRegex().Matches(normalized).Count > complete;
+        var complete = BlockRegex().Count(normalized);
+        return BeginRegex().Count(normalized) > complete || EndRegex().Count(normalized) > complete;
     }
 
     /// <summary>Wraps DER bytes as PEM with the given label.</summary>

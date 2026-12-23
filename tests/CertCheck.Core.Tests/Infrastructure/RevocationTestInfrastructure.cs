@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Formats.Asn1;
 using System.Net;
 using System.Net.Sockets;
@@ -750,7 +751,7 @@ public sealed class MiniHttpServer : IDisposable
                 var lines = Encoding.ASCII.GetString(header.ToArray()).Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
                 var requestLine = lines[0].Split(' ');
                 var headers = lines.Skip(1).Select(l => l.Split(':', 2)).ToDictionary(p => p[0].Trim(), p => p[1].Trim(), StringComparer.OrdinalIgnoreCase);
-                var body = new byte[headers.TryGetValue("Content-Length", out var length) ? int.Parse(length) : 0];
+                var body = new byte[headers.TryGetValue("Content-Length", out var length) ? int.Parse(length, CultureInfo.InvariantCulture) : 0];
                 stream.ReadExactly(body);
                 var request = new RecordedRequest(requestLine[0], requestLine[1], headers, body);
                 lock (Requests)

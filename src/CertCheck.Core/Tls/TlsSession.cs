@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using CertCheck.Core.Certificates;
 using CertCheck.Core.Interop;
 
 namespace CertCheck.Core.Tls;
@@ -54,12 +55,12 @@ internal sealed unsafe class TlsSession : IDisposable
         {
             if (readBio != 0)
             {
-                LibCrypto.BIO_free(readBio);
+                _ = LibCrypto.BIO_free(readBio);
             }
 
             if (writeBio != 0)
             {
-                LibCrypto.BIO_free(writeBio);
+                _ = LibCrypto.BIO_free(writeBio);
             }
 
             _ssl.Dispose();
@@ -106,6 +107,29 @@ internal sealed unsafe class TlsSession : IDisposable
     /// Gets the OpenSSL session, for reading the negotiated parameters and the peer's certificates.
     /// </summary>
     internal SslHandle Ssl => _ssl;
+
+    /// <summary>Gets the negotiated protocol, e.g. TLSv1.3, once the handshake has completed.</summary>
+    internal string? Protocol => MemoryBio.PtrToString(LibSsl.SSL_get_version(_ssl));
+
+    /// <summary>Gets the negotiated cipher suite, or null when there is none.</summary>
+    internal string? Cipher => LibSsl.SSL_get_current_cipher(_ssl) is var cipher and not 0 ? MemoryBio.PtrToString(LibSsl.SSL_CIPHER_get_name(cipher)) : null;
+
+    /// <summary>
+    /// Returns the certificates the server sent, in order; also after a handshake that failed later on. The caller
+    /// disposes them.
+    /// </summary>
+    internal List<OsslCertificate> PeerCertificates()
+    {
+        var certificates = new List<OsslCertificate>();
+        var chain = LibSsl.SSL_get_peer_cert_chain(_ssl);
+        var count = chain == 0 ? 0 : LibCrypto.OPENSSL_sk_num(chain);
+        for (var i = 0; i < count; i++)
+        {
+            certificates.Add(OsslCertificate.FromBorrowed(LibCrypto.OPENSSL_sk_value(chain, i)));
+        }
+
+        return certificates;
+    }
 
     /// <summary>Runs the handshake to completion (blocking; honors socket timeouts and the token).</summary>
     /// <param name="cancellationToken">Checked before each step; it does not interrupt a pending receive.</param>

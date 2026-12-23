@@ -47,7 +47,9 @@ internal static class NativeLibraryResolver
     /// Registers the DLL import resolver when the assembly is loaded, so every P/Invoke call to the logical library
     /// names goes through <see cref="Resolve"/>.
     /// </summary>
+#pragma warning disable CA2255 // Meant for applications: this library is only used by CertCheck, and its P/Invokes need the resolver first.
     [ModuleInitializer]
+#pragma warning restore CA2255
     internal static void Register()
     {
         NativeLibrary.SetDllImportResolver(typeof(NativeLibraryResolver).Assembly, Resolve);

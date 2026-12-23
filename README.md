@@ -423,8 +423,8 @@ system's resolver and DNS cache are not used.
 
 | Encryption | Use for |
 |---|---|
-| **Modern (AES-256)** — PBES2/PBKDF2 + AES-256-CBC, HMAC-SHA256 MAC | Windows 10 1709+ / Server 2019+, current OpenSSL, Java 11+ |
-| **Compatible (3DES)** — pbeWithSHAAnd3-KeyTripleDES-CBC, HMAC-SHA1 MAC | Windows Server 2016 and older, older appliances |
+| **Modern (AES-256)** — PBES2/PBKDF2 + AES-256-CBC, HMAC-SHA256 MAC, 100,000 iterations | Windows 10 1709+ / Server 2019+, current OpenSSL, Java 11+ |
+| **Compatible (3DES)** — pbeWithSHAAnd3-KeyTripleDES-CBC, HMAC-SHA1 MAC, 2,048 iterations | Windows Server 2016 and older, older appliances |
 
 The PFX contains the private key, the certificate and the intermediates in order (root optional), with a friendly
 name. Every PFX is read back with OpenSSL after it is written to confirm the key matches and the chain is complete.
@@ -493,7 +493,7 @@ bundle), and sockets. DNS queries use the DnsClient library (Apache 2.0, no depe
 dotnet test
 ```
 
-* **Core (1065 tests)**: PEM parsing, certificate and key details, key matching, chain analysis (correct, shuffled,
+* **Core (1067 tests)**: PEM parsing, certificate and key details, key matching, chain analysis (correct, shuffled,
   missing, wrong-version intermediate, unrelated, duplicate, expired, expiring, not-yet-valid, non-CA issuer,
   private root, cross-signed root, self-signed, host names), input parsing, AIA fetching (DER, PEM, PKCS#7),
   PFX building in both profiles, CSR generation and file naming, revocation (OCSP good / revoked / unknown, delegated
@@ -529,7 +529,7 @@ dotnet test
   matching or a different certificate, no STARTTLS, or nothing on the port. The submission ports run against local
   STARTTLS and TLS servers (expired or mismatched certificates, no STARTTLS, a port closed on every server or on one, a
   listener that accepts and drops connections), with port 25 open or blocked.
-* **App (190 tests)**: view models (verify, fetch, revocation, export, scan with CAA and DNSSEC, scan list, generate, redirect, email,
+* **App (191 tests)**: view models (verify, fetch, revocation, export, scan with CAA and DNSSEC, scan list, generate, redirect, email,
   DNS lookup, DNSSEC, shared recent DNS servers, settings) and headless rendering of
   every page in light and dark themes, failing on any binding error. Set `CERTCHECK_SCREENSHOTS=<folder>` to save
   PNG screenshots of each page.

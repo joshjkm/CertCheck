@@ -668,27 +668,13 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
         }
 
         stopwatch.Stop();
-        var certificates = new List<OsslCertificate>();
-        if (collect)
-        {
-            var chain = LibSsl.SSL_get_peer_cert_chain(session.Ssl);
-            if (chain != 0)
-            {
-                var count = LibCrypto.OPENSSL_sk_num(chain);
-                for (var i = 0; i < count; i++)
-                {
-                    certificates.Add(OsslCertificate.FromBorrowed(LibCrypto.OPENSSL_sk_value(chain, i)));
-                }
-            }
-        }
-
+        var certificates = collect ? session.PeerCertificates() : [];
         string? protocol = null, cipher = null;
         byte[]? stapled = null;
         if (error is null)
         {
-            protocol = MemoryBio.PtrToString(LibSsl.SSL_get_version(session.Ssl));
-            var currentCipher = LibSsl.SSL_get_current_cipher(session.Ssl);
-            cipher = currentCipher == 0 ? null : MemoryBio.PtrToString(LibSsl.SSL_CIPHER_get_name(currentCipher));
+            protocol = session.Protocol;
+            cipher = session.Cipher;
             if (collect)
             {
                 nint response = 0;

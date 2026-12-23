@@ -3,3 +3,25 @@ root = true
 # LF line endings everywhere, so editors on Windows don't write CRLF (see .gitattributes).
 [*]
 end_of_line = lf
+
+# Code analysis: the recommended rules (Directory.Build.props), except the ones that don't fit this code.
+[*.cs]
+# Underscores in names: OpenSSL's function names and the tests' Method_DoesSomething names.
+dotnet_diagnostic.CA1707.severity = none
+# Type names in identifiers: "Ptr" and "Signed" are DNS terms here.
+dotnet_diagnostic.CA1720.severity = none
+# Comparison operators on comparable types: DnsName is only sorted.
+dotnet_diagnostic.CA1036.severity = none
+# CancellationToken last: a few methods have a rarely used optional parameter after it, so most callers can leave it out.
+dotnet_diagnostic.CA1068.severity = none
+# FirstOrDefault on lists and interface-typed private members: clearer, and the time saved doesn't matter here.
+dotnet_diagnostic.CA1826.severity = none
+dotnet_diagnostic.CA1859.severity = none
+
+[tests/**.cs]
+# Public fields (used with Interlocked) and undisposed fields of test helpers.
+dotnet_diagnostic.CA1051.severity = none
+dotnet_diagnostic.CA1001.severity = none
+# SHA-1 and MD5: needed to check values that are defined with them (OCSP, modulus fingerprints).
+dotnet_diagnostic.CA5350.severity = none
+dotnet_diagnostic.CA5351.severity = none

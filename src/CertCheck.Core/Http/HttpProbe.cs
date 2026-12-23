@@ -271,20 +271,7 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
     /// </summary>
     private HttpTlsInfo InspectTls(TlsSession session, string host, DateTimeOffset? now, CancellationToken cancellationToken)
     {
-        var protocol = MemoryBio.PtrToString(LibSsl.SSL_get_version(session.Ssl));
-        var currentCipher = LibSsl.SSL_get_current_cipher(session.Ssl);
-        var cipher = currentCipher == 0 ? null : MemoryBio.PtrToString(LibSsl.SSL_CIPHER_get_name(currentCipher));
-        var certificates = new List<OsslCertificate>();
-        var chain = LibSsl.SSL_get_peer_cert_chain(session.Ssl);
-        if (chain != 0)
-        {
-            var count = LibCrypto.OPENSSL_sk_num(chain);
-            for (var i = 0; i < count; i++)
-            {
-                certificates.Add(OsslCertificate.FromBorrowed(LibCrypto.OPENSSL_sk_value(chain, i)));
-            }
-        }
-
+        var certificates = session.PeerCertificates();
         try
         {
             ChainAnalysis? analysis = null;
@@ -298,7 +285,7 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
                 }, cancellationToken);
             }
 
-            return new HttpTlsInfo(protocol, cipher, certificates.Select(c => c.Info).ToList(), analysis);
+            return new HttpTlsInfo(session.Protocol, session.Cipher, certificates.Select(c => c.Info).ToList(), analysis);
         }
         finally
         {
