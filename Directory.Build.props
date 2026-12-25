@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <Product>CertCheck</Product>
-    <Version>1.0.42</Version>
+    <Version>1.0.43</Version>
     <Deterministic>true</Deterministic>
     <!-- The .NET code analysis rules, fixed to one version so a new SDK adds no warnings. Exceptions: .editorconfig. -->
     <AnalysisLevel>10.0-recommended</AnalysisLevel>

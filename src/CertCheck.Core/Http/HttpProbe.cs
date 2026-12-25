@@ -133,7 +133,7 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
     /// <summary>UTF-8 that throws on invalid bytes instead of replacing them.</summary>
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
-    /// <summary>Gets the User-Agent header sent with every request, e.g. <c>CertCheck/1.0.42</c>.</summary>
+    /// <summary>Gets the User-Agent header sent with every request, e.g. <c>CertCheck/1.0.43</c>.</summary>
     public static string UserAgent => ProductInfo.UserAgent;
 
     /// <summary>
