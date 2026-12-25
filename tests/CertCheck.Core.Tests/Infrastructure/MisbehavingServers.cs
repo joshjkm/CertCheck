@@ -61,6 +61,39 @@ public sealed class TricklingServer : IDisposable
     }
 }
 
+/// <summary>Server that reads each request, answers with the same bytes and closes the connection.</summary>
+public sealed class FixedResponseServer : IDisposable
+{
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+
+    /// <summary>Starts the server on a free loopback port.</summary>
+    /// <param name="response">The bytes to answer with.</param>
+    public FixedResponseServer(byte[] response)
+    {
+        _listener.Start();
+        ServerThread.Start("FixedResponseServer accept", () =>
+        {
+            while (true)
+            {
+                using var client = _listener.AcceptTcpClient();
+                var stream = client.GetStream();
+                _ = stream.Read(new byte[8192]);
+                stream.Write(response);
+                client.Client.Shutdown(SocketShutdown.Send);
+
+                // Wait for the client to close: closing first with data unread would reset the connection.
+                _ = stream.Read(new byte[8192]);
+            }
+        });
+    }
+
+    /// <summary>Gets the server's port.</summary>
+    public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+    /// <inheritdoc />
+    public void Dispose() => _listener.Dispose();
+}
+
 /// <summary>
 /// Proxy that passes its first connection on to another server and leaves every later one unanswered or closes it, like
 /// a server that limits connections.

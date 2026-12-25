@@ -43,6 +43,8 @@ public class TlsScannerTests
     [InlineData("Bücher.example:8443", "xn--bcher-kva.example", 8443)]
     [InlineData("https://bücher.example/", "xn--bcher-kva.example", 443)]
     [InlineData("_sip.example.com", "_sip.example.com", 443)]
+    [InlineData("example.com/login?next=https://other.example/", "example.com", 443)]
+    [InlineData("example.com:8443?next=https://other.example/", "example.com", 8443)]
     public void ParseTarget_UnderstandsCommonFormats(string input, string host, int port) =>
         Assert.Equal((host, port), TlsScanner.ParseTarget(input));
 

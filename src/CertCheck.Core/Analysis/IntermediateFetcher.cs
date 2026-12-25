@@ -21,13 +21,17 @@ public sealed class HttpAiaDownloader : IAiaDownloader, IDisposable
     /// <summary>The largest response accepted.</summary>
     private const int MaxBytes = 1024 * 1024;
     private readonly HttpClient _client;
+    /// <summary>The time limit for each download, from the request to the end of the body.</summary>
+    private readonly TimeSpan _timeout;
 
     /// <summary>Initializes a new instance of the <see cref="HttpAiaDownloader"/> class.</summary>
     /// <param name="timeout">The time limit for each download, or null for 15 seconds.</param>
     /// <param name="resolver">Resolves host names (default: <see cref="SystemDnsResolver.Shared"/>).</param>
     public HttpAiaDownloader(TimeSpan? timeout = null, IDnsResolver? resolver = null)
     {
-        _client = new HttpClient(DnsHttpHandler.Create(resolver)) { Timeout = timeout ?? TimeSpan.FromSeconds(15) };
+        // HttpClient's own timeout ends at the response headers (ResponseHeadersRead), so DownloadAsync limits the time.
+        _timeout = timeout ?? TimeSpan.FromSeconds(15);
+        _client = new HttpClient(DnsHttpHandler.Create(resolver)) { Timeout = Timeout.InfiniteTimeSpan };
         _client.DefaultRequestHeaders.UserAgent.ParseAdd(ProductInfo.UserAgent);
     }
 
@@ -40,6 +44,7 @@ public sealed class HttpAiaDownloader : IAiaDownloader, IDisposable
     /// The request failed, or the server answered with an error status.
     /// </exception>
     /// <exception cref="InvalidDataException">The response is larger than 1 MB.</exception>
+    /// <exception cref="TimeoutException">The complete response did not arrive within the time limit.</exception>
     public async Task<byte[]> DownloadAsync(Uri uri, CancellationToken cancellationToken)
     {
         if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
@@ -47,9 +52,18 @@ public sealed class HttpAiaDownloader : IAiaDownloader, IDisposable
             throw new NotSupportedException($"Only http and https AIA URLs are supported ({uri.Scheme}).");
         }
 
-        using var response = await _client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        return await HttpContentLimit.ReadAsync(response.Content, MaxBytes, "The AIA response is too large.", cancellationToken).ConfigureAwait(false);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(_timeout);
+        try
+        {
+            using var response = await _client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            return await HttpContentLimit.ReadAsync(response.Content, MaxBytes, "The AIA response is too large.", deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"No complete response within {_timeout.TotalSeconds:0.###} seconds.");
+        }
     }
 
     /// <inheritdoc />
@@ -125,7 +139,7 @@ public sealed class IntermediateFetcher(IAiaDownloader downloader, ITrustStore t
                     log.Add($"Downloading {uri} …");
                     var content = await downloader.DownloadAsync(uri, cancellationToken).ConfigureAwait(false);
                     var candidates = ParseAny(content);
-                    issuer = candidates.FirstOrDefault(c => current.CheckIssuedBy(c).IsIssuer);
+                    issuer = ChooseIssuer(current, candidates);
                     foreach (var other in candidates.Where(c => !ReferenceEquals(c, issuer)))
                     {
                         other.Dispose();
@@ -169,6 +183,18 @@ public sealed class IntermediateFetcher(IAiaDownloader downloader, ITrustStore t
 
         log.Add("Stopped after too many hops.");
         return new FetchResult(downloaded, false, log);
+    }
+
+    /// <summary>
+    /// Returns the certificate that issued <paramref name="certificate"/>, or null. Of several versions (same name and
+    /// key, e.g. renewed), the first that is currently valid, else the one that expires last.
+    /// </summary>
+    private static OsslCertificate? ChooseIssuer(OsslCertificate certificate, List<OsslCertificate> candidates)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var issuers = candidates.Where(c => certificate.CheckIssuedBy(c).IsIssuer).ToList();
+        return issuers.FirstOrDefault(c => c.Info.GetValidity(now) is not (ValidityState.Expired or ValidityState.NotYetValid))
+            ?? issuers.MaxBy(c => c.Info.NotAfter);
     }
 
     /// <summary>

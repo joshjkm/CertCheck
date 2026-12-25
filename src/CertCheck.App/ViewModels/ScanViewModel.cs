@@ -85,6 +85,15 @@ public sealed class CaaSetViewModel(CaaRelevantSet set) : SeverityItem
 /// <summary>"Scan Website": connects to a server and checks what it sends.</summary>
 public sealed partial class ScanViewModel : ViewModelBase
 {
+    /// <summary>The CAA status line when the check was cancelled.</summary>
+    private const string CaaCancelled = "CAA check cancelled.";
+    /// <summary>The label of the DNSSEC row of the connection details.</summary>
+    private const string DnssecLabel = "DNSSEC";
+    /// <summary>The DNSSEC row's value while the check runs.</summary>
+    private const string DnssecChecking = "Checking…";
+    /// <summary>The DNSSEC row's value when the check was cancelled.</summary>
+    private const string DnssecCancelled = "Check cancelled";
+
     private readonly IPlatformServices _platform;
     private readonly ISettingsStore _settings;
     private readonly Func<ITrustStore> _trustStore;
@@ -340,12 +349,24 @@ public sealed partial class ScanViewModel : ViewModelBase
 
     /// <summary>
     /// Makes running work ignore its outcome (see <see cref="_version"/>), cancels the follow-up checks and a running
-    /// scan, and returns the new version.
+    /// scan, and returns the new version. The result shown stays until another one replaces it, so its follow-up checks
+    /// are shown as cancelled here: they no longer update the page themselves.
     /// </summary>
     private int Supersede()
     {
         var version = ++_version;
         CancelFollowUps();
+        if (IsCheckingCaa)
+        {
+            IsCheckingCaa = false;
+            CaaStatus = CaaCancelled;
+        }
+
+        if (ConnectionRows.Any(r => r is { Label: DnssecLabel, Value: DnssecChecking }))
+        {
+            SetDnssecRow(DnssecCancelled);
+        }
+
         if (ScanCommand.IsRunning)
         {
             ScanCommand.Cancel();
@@ -650,7 +671,7 @@ public sealed partial class ScanViewModel : ViewModelBase
         }
         catch (OperationCanceledException) when (Current())
         {
-            CaaStatus = "CAA check cancelled.";
+            CaaStatus = CaaCancelled;
         }
         catch (Exception ex) when (Current() && ex is not OperationCanceledException)
         {
@@ -681,7 +702,7 @@ public sealed partial class ScanViewModel : ViewModelBase
         }
 
         bool Current() => version == _version && ReferenceEquals(_result, result);
-        SetDnssecRow("Checking…");
+        SetDnssecRow(DnssecChecking);
         try
         {
             var name = DnsName.Parse(result.Host);
@@ -704,7 +725,7 @@ public sealed partial class ScanViewModel : ViewModelBase
         }
         catch (Exception) when (Current())
         {
-            SetDnssecRow(cancellationToken.IsCancellationRequested ? "Check cancelled" : "Not checked");
+            SetDnssecRow(cancellationToken.IsCancellationRequested ? DnssecCancelled : "Not checked");
         }
         catch (Exception)
         {
@@ -715,8 +736,8 @@ public sealed partial class ScanViewModel : ViewModelBase
     /// <summary>Adds the DNSSEC row to the connection details, or replaces its value.</summary>
     private void SetDnssecRow(string value)
     {
-        var index = ConnectionRows.ToList().FindIndex(r => r.Label == "DNSSEC");
-        var row = new DetailRow("DNSSEC", value);
+        var index = ConnectionRows.ToList().FindIndex(r => r.Label == DnssecLabel);
+        var row = new DetailRow(DnssecLabel, value);
         if (index < 0)
         {
             ConnectionRows.Add(row);
@@ -823,7 +844,7 @@ public sealed partial class ScanViewModel : ViewModelBase
                 try
                 {
                     var downloads = fetched.Certificates.Where(c => !c.Info.IsSelfSigned).ToList();
-                    var problem = downloads.Count == 0 ? null : PathLengthProblem(trustStore, served, downloads);
+                    var problem = downloads.Count == 0 ? null : PathLengthProblem(trustStore, served, downloads, cancellationToken);
                     return (downloads.Select(c => c.ToPem()).ToList(), fetched.Log, fetched.ReachedTrustedRoot, problem);
                 }
                 finally
@@ -836,6 +857,9 @@ public sealed partial class ScanViewModel : ViewModelBase
             {
                 return;
             }
+
+            // Cancel can come after the last step that notices it.
+            cancellationToken.ThrowIfCancellationRequested();
 
             if (pems.Count == 0 && reachedTrusted)
             {
@@ -885,13 +909,14 @@ public sealed partial class ScanViewModel : ViewModelBase
     /// fetched, and the first issuer the CA's address serves can be one that clients reject (e.g. a cross-signed copy
     /// with a path length limit).
     /// </summary>
-    private static string? PathLengthProblem(ITrustStore trustStore, IReadOnlyList<CertificateInfo> served, IReadOnlyList<OsslCertificate> downloads)
+    private static string? PathLengthProblem(ITrustStore trustStore, IReadOnlyList<CertificateInfo> served, IReadOnlyList<OsslCertificate> downloads,
+        CancellationToken cancellationToken)
     {
         var corrected = served.Select(c => OsslCertificate.FromPem(c.Pem)).ToList();
         try
         {
             var analysis = new ChainAnalyzer(trustStore).Analyze([.. corrected, .. downloads], null,
-                new ChainAnalysisOptions { SourceKind = ChainSourceKind.ServerSent });
+                new ChainAnalysisOptions { SourceKind = ChainSourceKind.ServerSent }, cancellationToken);
             var downloaded = downloads.Select(c => c.Sha256Fingerprint).ToHashSet(StringComparer.Ordinal);
             return analysis.Findings.FirstOrDefault(f => f.Code == FindingCode.PathLengthExceeded &&
                                                          (f.Severity == Severity.Error || downloaded.Contains(f.CertificateFingerprint ?? string.Empty)))?.Title;

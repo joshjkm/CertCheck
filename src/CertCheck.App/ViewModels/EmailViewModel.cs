@@ -305,8 +305,8 @@ public sealed partial class EmailViewModel : ViewModelBase
                 : "…");
         try
         {
-            var resolver = await _resolverFactory(DnsServer.Options(new DnsResolverOptions { Timeout = Timeout }), cancellationToken);
-            var fetcher = new HttpMtaStsPolicyFetcher(resolver, _trustStore()) { Port = MtaStsPort };
+            // The page can be edited while the check runs: it uses what was entered when it started.
+            var options = DnsServer.Options(new DnsResolverOptions { Timeout = Timeout });
             var request = new EmailRequest
             {
                 Domain = Domain,
@@ -316,7 +316,9 @@ public sealed partial class EmailViewModel : ViewModelBase
                 CheckSubmissionTls = CheckSubmissionPorts,
                 MailTlsTimeout = MailTlsTimeout,
             };
-            var dnssec = DnssecFactory is null ? null : await DnssecFactory(DnsServer.Options(new DnsResolverOptions { Timeout = Timeout }), cancellationToken);
+            var resolver = await _resolverFactory(options, cancellationToken);
+            var fetcher = new HttpMtaStsPolicyFetcher(resolver, _trustStore()) { Port = MtaStsPort };
+            var dnssec = DnssecFactory is null ? null : await DnssecFactory(options, cancellationToken);
             var checker = new EmailChecker(resolver, fetcher, new TlsScanner(_trustStore(), _revocationTransport), dnssec)
             {
                 MailPort = MailPort,
@@ -328,7 +330,7 @@ public sealed partial class EmailViewModel : ViewModelBase
             Apply(report);
             if (report.AnyResponse)
             {
-                DnsServer.Remember();
+                DnsServer.Remember(options.Server);
             }
 
             Status = null;

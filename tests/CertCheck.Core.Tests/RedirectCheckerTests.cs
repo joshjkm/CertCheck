@@ -280,6 +280,154 @@ public sealed class RedirectCheckerTests : IDisposable
     }
 
     /// <summary>
+    /// Verifies that "://" inside the path, query or fragment is not taken for the URL's own scheme.
+    /// </summary>
+    [Theory]
+    [InlineData("example.com/login?next=https://other.example/", "http://example.com/login?next=https://other.example/")]
+    [InlineData("example.com?next=https://other.example/", "http://example.com/?next=https://other.example/")]
+    [InlineData("example.com:8080/https://other.example/", "http://example.com:8080/https://other.example/")]
+    public void ParseUrl_SchemeInsideTheQueryOrPath_StillAddsAScheme(string input, string expected) =>
+        Assert.Equal(expected, RedirectChecker.ParseUrl(input).AbsoluteUri);
+
+    /// <summary>
+    /// Verifies that an expected URL without a scheme is compared without scheme and port, also when its query contains
+    /// a URL.
+    /// </summary>
+    [Fact]
+    public async Task ExpectedUrl_WithoutSchemeButUrlInTheQuery_ComparesHostPathAndQuery()
+    {
+        using var http = new TestHttpServer().Map("/login", TestHttpResponse.Ok());
+        var checker = await Checker();
+        var result = await checker.CheckAsync(new RedirectCheckRequest
+        {
+            Url = http.Url("www.example.test", "/login?next=https://other.example/"),
+            ExpectedUrl = "www.example.test/login?next=https://other.example/",
+        }, Ct);
+
+        Assert.Contains(result.Findings, f => f.Code == FindingCode.RedirectExpectedMatch);
+        Assert.DoesNotContain(result.Findings, f => f.Code == FindingCode.RedirectExpectedMismatch);
+    }
+
+    /// <summary>
+    /// Verifies that a Location header with raw non-ASCII characters is read as UTF-8, as browsers do, or as Latin-1
+    /// when it is not valid UTF-8, and that the redirect is followed to the right path.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Location_WithRawNonAsciiCharacters_IsFollowed(bool utf8)
+    {
+        // The test server writes headers as Latin-1, so each character here is one byte on the wire.
+        var location = utf8 ? Encoding.Latin1.GetString(Encoding.UTF8.GetBytes("/münchen")) : "/münchen";
+        using var http = new TestHttpServer().Map("/start", TestHttpResponse.Redirect(301, location)).Map("/m%C3%BCnchen", TestHttpResponse.Ok());
+        var checker = await Checker();
+        var result = await checker.CheckAsync(new RedirectCheckRequest { Url = http.Url("www.example.test", "/start") }, Ct);
+
+        Assert.Equal("/münchen", result.Hops[0].Location);
+        Assert.Equal("/m%C3%BCnchen", http.Requests.Last().Target);
+        Assert.Equal(200, result.FinalStatus);
+    }
+
+    /// <summary>
+    /// Verifies that HSTS counts as enabled only with one valid max-age above zero: max-age=0 turns it off, and browsers
+    /// ignore a header whose max-age is missing, repeated or not a number.
+    /// </summary>
+    [Theory]
+    [InlineData("max-age=31536000; includeSubDomains; preload", FindingCode.HstsEnabled, Severity.Ok)]
+    [InlineData("includeSubDomains; MAX-AGE = \"600\"", FindingCode.HstsEnabled, Severity.Ok)]
+    [InlineData("max-age=99999999999999999999999", FindingCode.HstsEnabled, Severity.Ok)]
+    [InlineData("max-age=0", FindingCode.HstsDisabled, Severity.Info)]
+    [InlineData("max-age=\"0\"; includeSubDomains", FindingCode.HstsDisabled, Severity.Info)]
+    [InlineData("includeSubDomains", FindingCode.HstsInvalid, Severity.Warning)]
+    [InlineData("max-age=", FindingCode.HstsInvalid, Severity.Warning)]
+    [InlineData("max-age=-1", FindingCode.HstsInvalid, Severity.Warning)]
+    [InlineData("max-age=1 year", FindingCode.HstsInvalid, Severity.Warning)]
+    [InlineData("max-age=600; max-age=0", FindingCode.HstsInvalid, Severity.Warning)]
+    [InlineData("", FindingCode.HstsInvalid, Severity.Warning)]
+    public async Task Hsts_IsJudgedByItsMaxAge(string header, FindingCode code, Severity severity)
+    {
+        using var https = new TestHttpServer(Pki.Leaf, [Pki.Intermediate])
+            .Map("/", TestHttpResponse.Ok(headers: new KeyValuePair<string, string>("Strict-Transport-Security", header)));
+        var checker = await Checker();
+        var result = await checker.CheckAsync(new RedirectCheckRequest { Url = https.Url("www.example.test") }, Ct);
+
+        var finding = Assert.Single(result.Findings, f => f.Code is FindingCode.HstsEnabled or FindingCode.HstsDisabled or FindingCode.HstsInvalid or FindingCode.HstsMissing);
+        Assert.Equal(code, finding.Code);
+        Assert.Equal(severity, finding.Severity);
+    }
+
+    /// <summary>
+    /// Verifies that the certificate finding doesn't call a chain trusted when its root is only in Mozilla's list and not
+    /// trusted on this computer.
+    /// </summary>
+    [Fact]
+    public async Task CertificateValid_RootNotTrustedHere_DoesNotClaimATrustedChain()
+    {
+        using var https = new TestHttpServer(Pki.Leaf, [Pki.Intermediate]).Map("/", TestHttpResponse.Ok());
+        using var store = InMemoryTrustStore.Empty;
+        store.UsePublicRoots(TestBundles.List(Pki.Root));
+        var checker = await Checker(store);
+        var result = await checker.CheckAsync(new RedirectCheckRequest { Url = https.Url("www.example.test") }, Ct);
+
+        var findings = Assert.Single(result.Hops).Findings;
+        Assert.Contains(findings, f => f.Code == FindingCode.RootNotTrusted && f.Severity == Severity.Warning);
+        var valid = Assert.Single(findings, f => f.Code == FindingCode.HttpsCertificateValid);
+        Assert.DoesNotContain("trusted and complete", valid.Detail);
+        Assert.Contains("not trusted on this computer", valid.Detail);
+    }
+
+    /// <summary>Sends a request to a server that answers with exactly <paramref name="response"/>.</summary>
+    private async Task<HttpProbeResult> ProbeRaw(string response)
+    {
+        using var server = new FixedResponseServer(Encoding.Latin1.GetBytes(response));
+        return await new HttpProbe(await Resolver(), Pki.TrustStore()).SendAsync(
+            new HttpProbeRequest { Url = new Uri($"http://www.example.test:{server.Port}/"), MaxBodyBytes = 1024 }, Ct);
+    }
+
+    /// <summary>
+    /// Verifies that lines ending in a bare LF are read like those ending in CRLF, in the headers, after an interim
+    /// response and around chunks, as browsers do (RFC 9112 §2.2).
+    /// </summary>
+    [Theory]
+    [InlineData("HTTP/1.1 301 Moved\nLocation: /new\nContent-Length: 4\n\nbody")]
+    [InlineData("HTTP/1.1 301 Moved\r\nLocation: /new\nContent-Length: 4\n\r\nbody")]
+    [InlineData("HTTP/1.1 301 Moved\nLocation: /new\r\n\nbody")]
+    [InlineData("HTTP/1.1 100 Continue\n\nHTTP/1.1 301 Moved\nLocation: /new\n\nbody")]
+    [InlineData("HTTP/1.1 301 Moved\nLocation: /new\nTransfer-Encoding: chunked\n\n2\nbo\n2\ndy\n0\n\n")]
+    public async Task Probe_LinesEndingInABareLf_AreRead(string response)
+    {
+        var result = await ProbeRaw(response);
+
+        Assert.Equal((301, "Moved"), (result.StatusCode, result.ReasonPhrase));
+        Assert.Equal("/new", result.Header("Location"));
+        Assert.Equal("body", Encoding.ASCII.GetString(result.Body!));
+    }
+
+    /// <summary>Verifies that the body starts right after the first blank line, even if it has blank lines itself.</summary>
+    [Fact]
+    public async Task Probe_BlankLinesInTheBody_StayInTheBody()
+    {
+        var result = await ProbeRaw("HTTP/1.1 200 OK\r\nX-Test: yes\r\n\r\n\n\none\n\ntwo\r\n\r\n");
+
+        Assert.Equal("yes", result.Header("X-Test"));
+        Assert.Equal("\n\none\n\ntwo\r\n\r\n", Encoding.ASCII.GetString(result.Body!));
+    }
+
+    /// <summary>
+    /// Verifies that an answer that isn't HTTP, or whose headers are too large, is reported with the address it came from.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "did not answer with HTTP")]
+    [InlineData(true, "larger than 64 KB")]
+    public async Task Probe_UnusableAnswer_KeepsTheAddress(bool tooLarge, string message)
+    {
+        var error = await Assert.ThrowsAsync<HttpProbeException>(() => ProbeRaw(tooLarge ? "HTTP/1.1 200 OK\r\nX: " + new string('x', 70_000) : "SSH-2.0-test\r\n\r\n"));
+
+        Assert.Contains(message, error.Message);
+        Assert.Equal(IPAddress.Loopback, error.RemoteAddress);
+    }
+
+    /// <summary>
     /// Verifies that a response that never ends is stopped by the overall deadline: headers that trickle in, and 1xx
     /// responses without a final one.
     /// </summary>

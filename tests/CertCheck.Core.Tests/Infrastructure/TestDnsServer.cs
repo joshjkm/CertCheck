@@ -180,9 +180,10 @@ public sealed class TestZone
 
             if (!_records.TryGetValue(current, out var records) || records.Count == 0)
             {
-                // A name that only has records below it (an "empty non-terminal") exists.
+                // A name that only has records below it (an "empty non-terminal") exists. After a CNAME, the code is about
+                // the target (RFC 6604).
                 var exists = _records.Keys.Any(k => k.EndsWith("." + current, StringComparison.Ordinal));
-                return (answers.Count > 0 || exists ? 0 : 3, answers);
+                return (exists ? 0 : 3, answers);
             }
 
             var matching = records.Where(r => r.Type == type || type == DnsRecordType.ANY).ToList();
@@ -352,6 +353,12 @@ public sealed class TestDnsServer : IDisposable
     public bool TruncateUdp { get; set; }
 
     /// <summary>
+    /// Gets or sets the length UDP responses are cut to, wherever that falls, with the truncated (TC) flag set, as some
+    /// servers do; null sends them whole.
+    /// </summary>
+    public int? CutUdpAt { get; set; }
+
+    /// <summary>
     /// Gets or sets a function that answers instead of the zone (for the DNSSEC tests): it gets the decoded query and
     /// returns the response, or null for no answer. Over UDP, a response larger than the query's EDNS buffer size (512
     /// bytes without EDNS) is sent truncated: TC set and no records.
@@ -404,6 +411,12 @@ public sealed class TestDnsServer : IDisposable
             var response = Answer(query, "udp");
             if (response is not null)
             {
+                if (CutUdpAt is { } length && response.Length > length)
+                {
+                    response = response[..length];
+                    response[2] |= 0x02;
+                }
+
                 try
                 {
                     _udp.Send(response, response.Length, client);

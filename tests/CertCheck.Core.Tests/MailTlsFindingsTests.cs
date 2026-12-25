@@ -84,7 +84,7 @@ public class MailTlsFindingsTests
     /// <summary>Gets the finding codes whose severity depends on the MTA-STS mode.</summary>
     public static TheoryData<FindingCode> ModeDependentCodes =>
     [
-        FindingCode.HostnameMismatch, FindingCode.RootNotTrusted, FindingCode.RootNotInPublicList, FindingCode.RootDistrusted,
+        FindingCode.HostnameMismatch, FindingCode.RootNotTrusted, FindingCode.RootNotInPublicList, FindingCode.RootDistrusted, FindingCode.CertificateDistrusted,
         FindingCode.SelfSignedLeaf, FindingCode.MissingIntermediate, FindingCode.WrongIssuerCertificate, FindingCode.OrderIncorrect,
         FindingCode.OpenSslVerifyFailed, FindingCode.KeyIdentifierMismatch, FindingCode.IssuerNotCa, FindingCode.IssuerCannotSign,
         FindingCode.PathLengthExceeded, FindingCode.LegacyOnly, FindingCode.NoModernProtocol, FindingCode.HandshakeIncomplete,

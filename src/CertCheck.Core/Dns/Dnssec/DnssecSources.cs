@@ -243,7 +243,9 @@ public sealed class AuthoritativeSource(DnsWireClient client, IReadOnlyList<IPAd
 
     /// <summary>
     /// Resolves the query from the root down, and follows a CNAME to another zone as a resolver would, putting the
-    /// whole chain in one answer.
+    /// whole chain (up to <see cref="DnssecValidator.MaxChainSteps"/>) in one answer. When the servers of a CNAME's
+    /// target don't answer, the response is SERVFAIL with the chain up to there and the error: the records at its end are
+    /// unknown, not missing.
     /// </summary>
     /// <param name="name">The name to ask about.</param>
     /// <param name="type">The record type to ask for.</param>
@@ -259,7 +261,7 @@ public sealed class AuthoritativeSource(DnsWireClient client, IReadOnlyList<IPAd
             var answer = response.Answer.ToList();
             var authority = response.Authority.ToList();
             var current = name;
-            for (var step = 0; step < 8; step++)
+            for (var step = 0; step < DnssecValidator.MaxChainSteps; step++)
             {
                 if (answer.Any(r => r.Owner == current && r.Type == type) || answer.FirstOrDefault(r => r.Owner == current && r.Type == RrType.CNAME) is not { } cname)
                 {
@@ -275,6 +277,15 @@ public sealed class AuthoritativeSource(DnsWireClient client, IReadOnlyList<IPAd
                 var next = await ResolveAsync(current, type, 0, cancellationToken).ConfigureAwait(false);
                 if (!next.Responded)
                 {
+                    response = response with
+                    {
+                        Message = new DnsMessage
+                        {
+                            Id = response.Message!.Id, IsResponse = true, Rcode = 2, QuestionName = name, QuestionType = type,
+                            Answer = answer.ToList(), Authority = authority.ToList(), HasEdns = true, DnssecOk = response.Message.DnssecOk,
+                        },
+                        Error = $"{name} is an alias for {current}, and the servers for that name gave no answer: {next.Error}",
+                    };
                     break;
                 }
 
@@ -583,7 +594,7 @@ public sealed class DnssecChecker(Func<DnsResolverOptions, CancellationToken, Ta
         var link = result.Chain.FirstOrDefault(z => z.Zone == zone);
         var signed = link is not null && (link.Status is DnssecStatus.Secure or DnssecStatus.Bogus || link.Keys.Count > 0);
         var dsTags = link?.Status == DnssecStatus.Secure
-            ? link.Ds.Where(d => d.Supported && d.MatchedKeyTag is not null).Select(d => d.Data.KeyTag).Distinct().ToList()
+            ? link.Keys.Where(k => k.MatchedByDs).Select(k => k.Data.KeyTag).Distinct().ToList()
             : [];
         var report = await new ZoneServerCheck(new DnsWireClient(request.Timeout, udpAttempts: 1), serverEndpoint)
             .CheckAsync(zone, authoritative, signed, dsTags, request.Now ?? DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false);

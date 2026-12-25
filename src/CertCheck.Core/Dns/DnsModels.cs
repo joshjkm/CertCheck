@@ -204,6 +204,12 @@ public sealed record DnsResponse
     /// </summary>
     public IReadOnlyList<DnsRecord> AliasChain => QueryType == DnsRecordType.CNAME ? [] : Answers.Where(r => r.Type == DnsRecordType.CNAME).ToList();
 
+    /// <summary>
+    /// Gets the missing name that the queried alias leads to, or null when the answer isn't NXDOMAIN or the name isn't an
+    /// alias. NXDOMAIN is about the end of the CNAME chain (RFC 6604): the queried name itself exists.
+    /// </summary>
+    public string? MissingAliasTarget => Status == DnsResponseStatus.NameError && AliasChain.Count > 0 ? AliasChain[^1].Target : null;
+
     /// <summary>Describes the outcome briefly, e.g. "NXDOMAIN (name does not exist)" or "timed out".</summary>
     /// <returns>The description.</returns>
     public string Describe() => Status switch

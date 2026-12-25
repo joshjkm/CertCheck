@@ -42,6 +42,7 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
         List<string> candidates = organizational is null || DnsNames.Equal(organizational, domain) ? [domain] : [domain, organizational];
         string? foundAt = null;
         List<string> records = [];
+        IReadOnlyList<string> unusable = [];
         for (var i = 0; i < candidates.Count; i++)
         {
             var candidate = candidates[i];
@@ -60,19 +61,25 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
                 break;
             }
 
-            if (i == 0 && txt.Count > 0)
+            if (i == 0)
             {
-                return section with
-                {
-                    Summary = "Invalid",
-                    Records = txt,
-                    Findings =
-                    [
-                        new Finding(Severity.Error, FindingCode.DmarcSyntaxError, "DMARC record doesn't start with v=DMARC1",
-                            $"_dmarc.{domain} has a TXT record, but receivers only use one that starts with \"v=DMARC1;\". It is ignored."),
-                    ],
-                };
+                // Receivers discard other TXT records (e.g. from a wildcard) and go on to the Organizational Domain.
+                unusable = txt.ToList();
             }
+        }
+
+        if (foundAt is null && unusable.Count > 0)
+        {
+            return section with
+            {
+                Summary = "Invalid",
+                Records = unusable,
+                Findings =
+                [
+                    new Finding(Severity.Error, FindingCode.DmarcSyntaxError, "DMARC record doesn't start with v=DMARC1",
+                        $"_dmarc.{domain} has a TXT record, but receivers only use one that starts with \"v=DMARC1;\". It is ignored."),
+                ],
+            };
         }
 
         if (foundAt is null)

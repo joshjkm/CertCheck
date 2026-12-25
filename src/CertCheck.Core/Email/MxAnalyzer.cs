@@ -80,8 +80,12 @@ public sealed class MxAnalyzer(IDnsResolver resolver)
                 Summary = "Domain not found",
                 Findings =
                 [
-                    new Finding(Severity.Error, FindingCode.EmailDomainNotFound, $"{domain} does not exist",
-                        $"{response.Server} answered NXDOMAIN: there are no DNS records at all for this name. Check the spelling."),
+                    response.MissingAliasTarget is { } target
+                        ? new Finding(Severity.Error, FindingCode.EmailDomainNotFound, $"{domain} is an alias for {target}, which does not exist",
+                            $"{response.Server} has a CNAME record for {domain}, but answered NXDOMAIN for the name it leads to, so {domain} can't receive mail or have mail records. " +
+                            "Point the CNAME at a name that exists, or replace it with the domain's own records.")
+                        : new Finding(Severity.Error, FindingCode.EmailDomainNotFound, $"{domain} does not exist",
+                            $"{response.Server} answered NXDOMAIN: there are no DNS records at all for this name. Check the spelling."),
                 ],
             }, [], null, true);
         }
@@ -141,17 +145,21 @@ public sealed class MxAnalyzer(IDnsResolver resolver)
             }
 
             var alias = addresses.AliasChain.Count > 0 ? addresses.AliasChain[^1].Target : null;
+            var list = addresses.Addresses.Select(a => a.ToString()).ToList();
             if (alias is not null)
             {
+                // Pointing the MX at the alias's target only helps when the target has an address.
                 findings.Add(new Finding(Severity.Warning, FindingCode.MxIsAlias, $"MX host {host} is an alias (CNAME)",
-                    $"{host} is a CNAME for {alias}. MX targets must not be aliases (RFC 2181 §10.3); most senders cope, some don't. Point the MX at {alias} directly."));
+                    $"{host} is a CNAME for {alias}. MX targets must not be aliases (RFC 2181 §10.3); most senders cope, some don't. " +
+                    (list.Count > 0 ? $"Point the MX at {alias} directly." : "Point the MX at a name that has its own A or AAAA record.")));
             }
 
-            var list = addresses.Addresses.Select(a => a.ToString()).ToList();
             if (list.Count == 0)
             {
                 findings.Add(new Finding(Severity.Error, FindingCode.MxHostUnresolved, $"MX host {host} doesn't resolve",
-                    $"{host} has no address ({addresses.FailureText}), so senders can't deliver to it. Fix the host's A record or remove the MX record."));
+                    $"{host} has no address ({addresses.FailureText}), so senders can't deliver to it. " +
+                    (alias is null ? "Fix the host's A record or remove the MX record."
+                        : $"It is an alias for {alias}: add an A record there, point the MX at a mail server that has one, or remove the MX record.")));
             }
 
             servers.Add(new MailServer(record.Preference ?? 0, host, list, alias));

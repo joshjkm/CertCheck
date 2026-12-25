@@ -250,6 +250,107 @@ public sealed class DnsToolsViewModelTests : IDisposable
         Assert.Equal(3, requests.Count);
     }
 
+    /// <summary>
+    /// Returns a resolver factory that, once it has created a resolver, runs <paramref name="edit"/>: what the user
+    /// changes on the page while the check runs.
+    /// </summary>
+    private static DnsResolverFactory EditedMeanwhile(Action edit) => async (options, ct) =>
+    {
+        var resolver = await DnsClientResolver.CreateAsync(options, ct);
+        edit();
+        return resolver;
+    };
+
+    /// <summary>
+    /// Verifies that a lookup validates DNSSEC through the server it queried and remembers that one, whatever is typed in
+    /// the box or changed in the options meanwhile.
+    /// </summary>
+    [Fact]
+    public async Task DnsLookup_EditedWhileItRuns_KeepsWhatItStartedWith()
+    {
+        var requests = new List<DnssecRequest>();
+        DnsLookupViewModel vm = null!;
+        vm = new DnsLookupViewModel(_platform, History(), EditedMeanwhile(() =>
+        {
+            vm.DnsServer.Text = "192.0.2.200";
+            vm.Name = "example.test";
+            vm.SelectedType = vm.TypeOptions.Single(t => t.Title == "MX");
+            vm.RequestDnsSec = false;
+            vm.Recursion = false;
+            vm.CompareWithSystem = true;
+        }), FakeDnssec(DnssecStatus.Secure, requests)) { Name = "www.example.test", RequestDnsSec = true };
+        vm.SelectedType = vm.TypeOptions.Single(t => t.Title == "A");
+        vm.DnsServer.Text = _dns.Address;
+
+        await vm.LookupCommand.ExecuteAsync(null);
+
+        Assert.Null(vm.ErrorMessage);
+        Assert.Equal("www.example.test", vm.ResultTitle);
+        Assert.Equal("A", Assert.Single(vm.Responses).Title);
+        var request = Assert.Single(requests);
+        Assert.Equal(("www.example.test", _dns.Address), (request.Name, request.Server));
+        Assert.Equal([_dns.Address], _settings.Settings.RecentDnsServers);
+    }
+
+    /// <summary>
+    /// Verifies that an e-mail check uses the domain and DNS server it started with for every part, and remembers that
+    /// server, whatever is typed meanwhile.
+    /// </summary>
+    [Fact]
+    public async Task Email_EditedWhileItRuns_KeepsWhatItStartedWith()
+    {
+        var network = TestDnssecNetwork.Standard().SignAll();
+        string? dnssecServer = null;
+        EmailViewModel vm = null!;
+        vm = new EmailViewModel(_platform, History(), () => Pki.TrustStore(), EditedMeanwhile(() =>
+        {
+            vm.DnsServer.Text = "192.0.2.200";
+            vm.Domain = "other.test";
+        }))
+        {
+            Domain = "example.test",
+            CheckMailServerTls = false,
+            CheckSubmissionPorts = false,
+            DnssecFactory = (options, _) =>
+            {
+                dnssecServer = options.Server;
+                return Task.FromResult(new DnssecValidator(network, network.Anchors));
+            },
+        };
+        vm.DnsServer.Text = _dns.Address;
+
+        await vm.CheckCommand.ExecuteAsync(null);
+
+        Assert.Null(vm.ErrorMessage);
+        Assert.Equal(_dns.Address, dnssecServer);
+        Assert.NotEqual(0, _dns.QueryCount("example.test", DnsRecordType.MX));
+        Assert.Equal(0, _dns.QueryCount("other.test", DnsRecordType.MX));
+        Assert.Equal([_dns.Address], _settings.Settings.RecentDnsServers);
+    }
+
+    /// <summary>
+    /// Verifies that a redirect check uses the URL and DNS server it started with, and remembers that server, whatever is
+    /// typed meanwhile.
+    /// </summary>
+    [Fact]
+    public async Task RedirectCheck_EditedWhileItRuns_KeepsWhatItStartedWith()
+    {
+        using var http = new TestHttpServer().Map("/", TestHttpResponse.Ok());
+        RedirectCheckViewModel vm = null!;
+        vm = new RedirectCheckViewModel(_platform, History(), () => Pki.TrustStore(), EditedMeanwhile(() =>
+        {
+            vm.DnsServer.Text = "192.0.2.200";
+            vm.Url = http.Url("www.example.test", "/other");
+        })) { Url = http.Url("www.example.test") };
+        vm.DnsServer.Text = _dns.Address;
+
+        await vm.CheckCommand.ExecuteAsync(null);
+
+        Assert.Null(vm.ErrorMessage);
+        Assert.Equal("/", Assert.Single(http.Requests).Target);
+        Assert.Equal([_dns.Address], _settings.Settings.RecentDnsServers);
+    }
+
     /// <summary>Verifies that comparing with the system resolver warns when the two servers' answers differ.</summary>
     [Fact]
     public async Task DnsLookup_ComparesWithAnotherResolver()

@@ -360,7 +360,7 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
         string host;
         var port = 443;
 
-        if (text.Contains("://", StringComparison.Ordinal))
+        if (UrlText.HasScheme(text))
         {
             if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host))
             {

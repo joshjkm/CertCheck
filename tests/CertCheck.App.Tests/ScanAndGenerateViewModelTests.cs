@@ -242,6 +242,25 @@ public sealed class ScanViewModelTests
         Assert.True(vm.HasCorrectedChain);
     }
 
+    /// <summary>
+    /// Verifies that cancelling after the certificates have arrived, while the chain they complete is checked, still
+    /// cancels: no corrected chain is offered.
+    /// </summary>
+    [Fact]
+    public async Task MissingCertificatesDownload_CancelledDuringTheFinalCheck_OffersNothing()
+    {
+        using var broken = new TestTlsServer(Pki.Leaf, []);
+        ScanViewModel? vm = null;
+        vm = CreateViewModel(new CancelledAtTheEndDownloader(Pki.Intermediate.Certificate.RawData, () => vm!.FetchMissingCancelCommand.Execute(null)));
+        vm.ShowResult(broken.Target, await StoredScan(broken));
+
+        await vm.FetchMissingCommand.ExecuteAsync(null);
+
+        Assert.Equal("Download cancelled.", vm.Status);
+        Assert.False(vm.HasCorrectedChain);
+        Assert.False(vm.IsFetching);
+    }
+
     /// <summary>Verifies that a certificate download ending while a new scan connects is ignored.</summary>
     [Fact]
     public async Task MissingCertificatesDownload_EndingWhileANewScanConnects_IsIgnored()

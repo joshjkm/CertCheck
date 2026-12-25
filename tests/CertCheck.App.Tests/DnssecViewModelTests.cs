@@ -71,6 +71,26 @@ public sealed class DnssecViewModelTests
         Assert.Null(vm.Status);
     }
 
+    /// <summary>Verifies that a check remembers the DNS server it used, whatever is typed in the box meanwhile.</summary>
+    [Fact]
+    public async Task ServerEditedWhileTheCheckRuns_TheOneUsedIsRemembered()
+    {
+        var check = Check(TestDnssecNetwork.Standard().SignAll());
+        DnssecViewModel vm = null!;
+        vm = CreateViewModel((request, ct) =>
+        {
+            vm.DnsServer.Text = "192.0.2.200";
+            return check(request, ct);
+        });
+        vm.Name = "www.example.test";
+        vm.DnsServer.Text = "192.0.2.53";
+
+        await vm.CheckCommand.ExecuteAsync(null);
+
+        Assert.True(vm.HasResult);
+        Assert.Equal(["192.0.2.53"], _settings.Settings.RecentDnsServers);
+    }
+
     /// <summary>Verifies that expired zone signatures give an error verdict that says why.</summary>
     [Fact]
     public async Task Bogus_ShowsAnErrorVerdictWithTheReason()
@@ -245,6 +265,67 @@ public sealed class DnssecViewModelTests
 
         Assert.NotNull(vm.ErrorMessage);
         Assert.False(vm.HasResult);
+    }
+
+    /// <summary>
+    /// Verifies that a name opened from another page while a check runs replaces it: the running check is cancelled and the
+    /// new name is checked.
+    /// </summary>
+    [Fact]
+    public async Task OpenAsync_WhileACheckRuns_ChecksTheNewName()
+    {
+        var real = Check(TestDnssecNetwork.Standard().SignAll());
+        var vm = CreateViewModel(async (request, cancellationToken) =>
+        {
+            if (request.Name == "slow.example.test")
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            return await real(request, cancellationToken);
+        });
+        vm.Name = "slow.example.test";
+        var running = vm.CheckCommand.ExecuteAsync(null);
+
+        await vm.OpenAsync("www.example.test", RrType.A).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+        // Not when the new name is never checked: the first check then still runs.
+        vm.CheckCommand.Cancel();
+        await running.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        Assert.Equal("www.example.test A", vm.ResultTitle);
+        Assert.Null(vm.Status);
+        Assert.Null(vm.ErrorMessage);
+    }
+
+    /// <summary>
+    /// Verifies that when several names are opened while a check is still stopping, only the last one is checked.
+    /// </summary>
+    [Fact]
+    public async Task OpenAsync_SeveralWhileACheckStops_ChecksOnlyTheLast()
+    {
+        var stopped = new TaskCompletionSource();
+        var requests = new List<DnssecRequest>();
+        var real = Check(TestDnssecNetwork.Standard().SignAll(), requests);
+        var vm = CreateViewModel(async (request, cancellationToken) =>
+        {
+            if (request.Name == "slow.example.test")
+            {
+                await stopped.Task;
+                throw new OperationCanceledException(cancellationToken);
+            }
+
+            return await real(request, cancellationToken);
+        });
+        vm.Name = "slow.example.test";
+        var running = vm.CheckCommand.ExecuteAsync(null);
+
+        var first = vm.OpenAsync("example.test", RrType.MX);
+        var second = vm.OpenAsync("www.example.test", RrType.A);
+        stopped.SetResult();
+        await Task.WhenAll(running, first, second).WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        Assert.Equal("www.example.test", Assert.Single(requests).Name);
+        Assert.Equal("www.example.test A", vm.ResultTitle);
     }
 
     /// <summary>Verifies that cancelling a running check says it was cancelled.</summary>

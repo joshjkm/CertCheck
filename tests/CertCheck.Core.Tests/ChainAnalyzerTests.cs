@@ -60,6 +60,56 @@ public class ChainAnalyzerTests
     }
 
     /// <summary>
+    /// Creates a chain with <paramref name="intermediates"/> intermediates: the server certificate, the intermediates
+    /// from the bottom up, then the root.
+    /// </summary>
+    private static List<TestCert> LongChain(int intermediates)
+    {
+        var chain = new List<TestCert> { TestPki.Root("Long Root") };
+        for (var i = intermediates; i > 0; i--)
+        {
+            chain.Insert(0, TestPki.Intermediate(chain[0], $"Long CA {i}"));
+        }
+
+        chain.Insert(0, TestPki.Leaf(chain[0], "www.example.test"));
+        return chain;
+    }
+
+    /// <summary>
+    /// Verifies that a supplied root is recognized as the end of the chain when it is the last issuer that is followed.
+    /// </summary>
+    [Fact]
+    public void LongChain_EndingAtTheLastIssuerFollowed_IsComplete()
+    {
+        var analysis = Analyze(LongChain(11));
+
+        Assert.Equal(13, analysis.Chain.Count);
+        Assert.True(analysis.IsComplete);
+        AssertHas(analysis, FindingCode.ChainComplete, Severity.Ok);
+        AssertHas(analysis, FindingCode.RootNotTrusted, Severity.Warning);
+        AssertLacks(analysis, FindingCode.ChainTooLong);
+    }
+
+    /// <summary>
+    /// Verifies that a chain with more issuers than are followed is reported as too long, and that the certificates above
+    /// the limit aren't called unrelated.
+    /// </summary>
+    [Theory]
+    [InlineData(ChainSourceKind.ServerSent)]
+    [InlineData(ChainSourceKind.UserSupplied)]
+    public void ChainBeyondTheDepthLimit_IsReportedAsTooLong(ChainSourceKind source)
+    {
+        var analysis = Analyze(LongChain(14), options: new ChainAnalysisOptions { SourceKind = source });
+
+        Assert.False(analysis.IsComplete);
+        Assert.False(analysis.IsTrusted);
+        Assert.Null(analysis.Missing);
+        AssertHas(analysis, FindingCode.ChainTooLong, Severity.Error);
+        AssertLacks(analysis, FindingCode.UnrelatedCertificate);
+        AssertLacks(analysis, FindingCode.ChainComplete);
+    }
+
+    /// <summary>
     /// Verifies that shuffled input is put in chain order and reported as out of order, and the supplied root is noted.
     /// </summary>
     [Fact]

@@ -146,7 +146,7 @@ public sealed class RedirectChecker(IDnsResolver resolver, ITrustStore trustStor
             throw new RedirectCheckException("Enter the URL to test, e.g. http://example.com/old-page.");
         }
 
-        if (!value.Contains("://", StringComparison.Ordinal))
+        if (!UrlText.HasScheme(value))
         {
             value = defaultScheme + "://" + value;
         }
@@ -358,8 +358,40 @@ public sealed class RedirectChecker(IDnsResolver resolver, ITrustStore trustStor
         {
             yield return new Finding(Severity.Ok, FindingCode.HttpsCertificateValid, $"Certificate valid for {host}",
                 $"{leaf.DisplayName}, issued by {leaf.IssuerDisplayName}, valid until {leaf.NotAfter.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}. " +
-                $"The chain is trusted and complete ({tls.Protocol}).", leaf.Sha256Fingerprint);
+                (analysis.IsTrusted ? "The chain is trusted and complete" : "The chain's root is not trusted on this computer (see the warning)") +
+                $" ({tls.Protocol}).", leaf.Sha256Fingerprint);
         }
+    }
+
+    /// <summary>
+    /// Judges the final page's HSTS header by its max-age, the only required directive (RFC 6797, section 6.1): zero
+    /// turns HSTS off, and browsers ignore a header whose max-age is missing, repeated or not a number.
+    /// </summary>
+    private static Finding HstsFinding(string? header)
+    {
+        if (header is null)
+        {
+            return new Finding(Severity.Info, FindingCode.HstsMissing, "No HSTS header on the final page",
+                "Strict-Transport-Security tells browsers to always use HTTPS for this host, so they skip the HTTP redirect next time. " +
+                "Consider adding \"Strict-Transport-Security: max-age=31536000\".");
+        }
+
+        var maxAges = header.Split(';')
+            .Select(directive => directive.Split('=', 2, StringSplitOptions.TrimEntries))
+            .Where(parts => string.Equals(parts[0], "max-age", StringComparison.OrdinalIgnoreCase))
+            .Select(parts => parts.Length > 1 ? parts[1] : string.Empty)
+            .Select(value => value.Length >= 2 && value.StartsWith('"') && value.EndsWith('"') ? value[1..^1] : value)
+            .ToList();
+        if (maxAges.Count != 1 || maxAges[0].Length == 0 || !maxAges[0].All(char.IsAsciiDigit))
+        {
+            return new Finding(Severity.Warning, FindingCode.HstsInvalid, "HSTS header is not valid",
+                $"Strict-Transport-Security: {header}\nBrowsers ignore this header: it needs exactly one max-age with a whole number of seconds, e.g. \"max-age=31536000\".");
+        }
+
+        return maxAges[0].All(digit => digit == '0')
+            ? new Finding(Severity.Info, FindingCode.HstsDisabled, "HSTS is turned off (max-age=0)",
+                $"Strict-Transport-Security: {header}\nA max-age of 0 tells browsers to forget that this host uses HSTS. To turn it on, use e.g. \"max-age=31536000\".")
+            : new Finding(Severity.Ok, FindingCode.HstsEnabled, "HSTS is enabled", $"Strict-Transport-Security: {header}");
     }
 
     /// <summary>
@@ -441,12 +473,7 @@ public sealed class RedirectChecker(IDnsResolver resolver, ITrustStore trustStor
 
             if (final.Url.Scheme == "https" && final.StatusCode is >= 200 and < 300)
             {
-                var hsts = final.Header("Strict-Transport-Security");
-                findings.Add(hsts is not null
-                    ? new Finding(Severity.Ok, FindingCode.HstsEnabled, "HSTS is enabled", $"Strict-Transport-Security: {hsts}")
-                    : new Finding(Severity.Info, FindingCode.HstsMissing, "No HSTS header on the final page",
-                        "Strict-Transport-Security tells browsers to always use HTTPS for this host, so they skip the HTTP redirect next time. " +
-                        "Consider adding \"Strict-Transport-Security: max-age=31536000\"."));
+                findings.Add(HstsFinding(final.Header("Strict-Transport-Security")));
             }
         }
 
@@ -464,7 +491,7 @@ public sealed class RedirectChecker(IDnsResolver resolver, ITrustStore trustStor
     /// </summary>
     private static Finding CompareExpected(string expectedText, RedirectHop last, bool incomplete)
     {
-        var hasScheme = expectedText.Contains("://", StringComparison.Ordinal);
+        var hasScheme = UrlText.HasScheme(expectedText);
         Uri expected;
         try
         {

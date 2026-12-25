@@ -13,7 +13,7 @@ public static class MailTlsFindings
     /// <summary>Problems that only matter for mail when a sender insists on verified TLS (MTA-STS enforce).</summary>
     private static readonly HashSet<FindingCode> ModeDependent =
     [
-        FindingCode.HostnameMismatch, FindingCode.RootNotTrusted, FindingCode.RootNotInPublicList, FindingCode.RootDistrusted,
+        FindingCode.HostnameMismatch, FindingCode.RootNotTrusted, FindingCode.RootNotInPublicList, FindingCode.RootDistrusted, FindingCode.CertificateDistrusted,
         FindingCode.SelfSignedLeaf, FindingCode.MissingIntermediate, FindingCode.WrongIssuerCertificate, FindingCode.OrderIncorrect,
         FindingCode.OpenSslVerifyFailed, FindingCode.KeyIdentifierMismatch, FindingCode.IssuerNotCa, FindingCode.IssuerCannotSign,
         FindingCode.PathLengthExceeded,

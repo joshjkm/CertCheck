@@ -105,6 +105,24 @@ public sealed class PublicSuffixListUpdaterTests : IDisposable
     }
 
     /// <summary>
+    /// Verifies that a damaged local copy is replaced at once, however recent: only a valid copy records a check.
+    /// </summary>
+    [Fact]
+    public async Task Update_RecentButDamagedCopy_IsReplaced()
+    {
+        var path = WriteLocal("<html>damaged</html>"u8.ToArray(), _time.GetUtcNow().AddDays(-1));
+        var updater = Updater([_folder], new FakeHttp(_ => Ok(List)));
+
+        var local = updater.LoadLocal();
+        var update = await updater.UpdateAsync(local, Ct);
+
+        Assert.Same(OldBuiltIn, local);
+        Assert.True(update.Downloaded);
+        Assert.Equal(path, update.List!.Location);
+        Assert.Equal(List, await File.ReadAllBytesAsync(path, Ct));
+    }
+
+    /// <summary>
     /// Verifies that a copy older than a week is replaced in place by the download, dated now, leaving no temporary
     /// file.
     /// </summary>

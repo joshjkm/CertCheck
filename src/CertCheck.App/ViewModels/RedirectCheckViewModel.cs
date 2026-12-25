@@ -220,7 +220,8 @@ public sealed partial class RedirectCheckViewModel : ViewModelBase
         Status = string.IsNullOrWhiteSpace(ConnectTo) ? "Following redirects…" : $"Following redirects (connecting to {ConnectTo.Trim()})…";
         try
         {
-            var resolver = new AnswerWatchingResolver(await _resolverFactory(DnsServer.Options(), cancellationToken));
+            // The page can be edited while the check runs: it uses what was entered when it started.
+            var options = DnsServer.Options();
             var request = new RedirectCheckRequest
             {
                 Url = Url,
@@ -228,13 +229,14 @@ public sealed partial class RedirectCheckViewModel : ViewModelBase
                 ExpectedUrl = string.IsNullOrWhiteSpace(ExpectedUrl) ? null : ExpectedUrl,
                 Timeout = Timeout,
             };
+            var resolver = new AnswerWatchingResolver(await _resolverFactory(options, cancellationToken));
             var result = await Task.Run(() => new RedirectChecker(resolver, _trustStore()).CheckAsync(request, cancellationToken), cancellationToken);
             Apply(result);
             // The server is remembered only when it answered, as on the other DNS pages: failed lookups end up in the
             // hops, and Connect to or an IP address in the URL needs no DNS at all.
             if (resolver.Answered)
             {
-                DnsServer.Remember();
+                DnsServer.Remember(options.Server);
             }
 
             Status = null;

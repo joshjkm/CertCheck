@@ -27,7 +27,10 @@ public sealed record WireQuery(DnsName Name, int Type, bool Recursion = true, bo
 /// Whether the query ended up going over TCP (after a truncated UDP answer, or because only TCP was asked for).
 /// </param>
 /// <param name="Elapsed">The time from the first try to the outcome.</param>
-/// <param name="Error">Why no response arrived, or null when one did.</param>
+/// <param name="Error">
+/// Why no response arrived, or null when one did. Also set for the SERVFAIL that <see cref="AuthoritativeSource"/> gives
+/// when it can't follow a CNAME.
+/// </param>
 public sealed record WireResponse(WireQuery Query, IPEndPoint Server, DnsMessage? Message, bool OverTcp, TimeSpan Elapsed, string? Error)
 {
     /// <summary>Gets a value indicating whether a valid response arrived.</summary>
@@ -153,7 +156,7 @@ public sealed class DnsWireClient(TimeSpan timeout, int udpAttempts = 2)
             while (true)
             {
                 var received = await udp.ReceiveAsync(timeout.Token).ConfigureAwait(false);
-                if (Match(received.Buffer, id, query) is { } message)
+                if ((Match(received.Buffer, id, query) ?? CutOff(received.Buffer, id)) is { } message)
                 {
                     return (message, null, false);
                 }
@@ -232,6 +235,32 @@ public sealed class DnsWireClient(TimeSpan timeout, int udpAttempts = 2)
         catch (FormatException)
         {
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Returns an empty truncated message when <paramref name="data"/>, which can't be decoded, is an answer to the query
+    /// with this ID that has the truncated (TC) flag set: some servers cut the message off in the middle of a record.
+    /// Otherwise null. The question may be cut off too, so only the ID is checked; the answer is then fetched over TCP.
+    /// </summary>
+    private static DnsMessage? CutOff(byte[] data, int id)
+    {
+        const int ResponseAndTruncated = 0x8200;
+        if (data.Length < 12 || BinaryPrimitives.ReadUInt16BigEndian(data) != id ||
+            (BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(2)) & ResponseAndTruncated) != ResponseAndTruncated)
+        {
+            return null;
+        }
+
+        try
+        {
+            // It can be decoded, so it was ignored for another reason, such as another question.
+            _ = DnsMessage.Decode(data);
+            return null;
+        }
+        catch (FormatException)
+        {
+            return new DnsMessage { Id = id, IsResponse = true, Truncated = true };
         }
     }
 

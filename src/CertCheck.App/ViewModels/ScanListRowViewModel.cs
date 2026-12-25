@@ -31,7 +31,7 @@ public sealed class ScanListRowViewModel(string target) : SeverityItem
     [
         FindingCode.MissingIntermediate, FindingCode.OrderIncorrect, FindingCode.UnrelatedCertificate,
         FindingCode.WrongIssuerCertificate, FindingCode.DuplicateCertificate, FindingCode.CrossSignedExtra,
-        FindingCode.PathLengthExceeded, FindingCode.RootNotTrusted, FindingCode.RootDistrusted,
+        FindingCode.PathLengthExceeded, FindingCode.RootNotTrusted, FindingCode.RootDistrusted, FindingCode.CertificateDistrusted,
         FindingCode.KeyIdentifierMismatch, FindingCode.IssuerNotCa, FindingCode.IssuerCannotSign, FindingCode.SelfSignedLeaf,
     ];
 

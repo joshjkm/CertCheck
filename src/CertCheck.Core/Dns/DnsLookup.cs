@@ -148,11 +148,14 @@ public static class DnsLookup
     private static List<Finding> Evaluate(string name, IReadOnlyList<DnsResponse> responses, bool recursionRequested)
     {
         var findings = new List<Finding>();
-        if (responses.Any(r => r.Status == DnsResponseStatus.NameError))
+        if (responses.FirstOrDefault(r => r.Status == DnsResponseStatus.NameError) is { } missing)
         {
-            var server = responses.First(r => r.Status == DnsResponseStatus.NameError).Server;
-            findings.Add(new Finding(Severity.Warning, FindingCode.DnsNameNotFound, $"{name} does not exist (NXDOMAIN)",
-                $"{server} says there are no records of any type for this name. Check the spelling, or that the record has been created in the right zone."));
+            findings.Add(missing.MissingAliasTarget is { } target
+                ? new Finding(Severity.Warning, FindingCode.DnsNameNotFound, $"{name} is an alias for {target}, which does not exist (NXDOMAIN)",
+                    $"{missing.Server} has a CNAME record for {name}, but nothing for the name it leads to. Point the CNAME at a name that exists, or remove it: " +
+                    "if it points to a cloud service you no longer use, someone else may be able to register that name and answer for yours.")
+                : new Finding(Severity.Warning, FindingCode.DnsNameNotFound, $"{name} does not exist (NXDOMAIN)",
+                    $"{missing.Server} says there are no records of any type for this name. Check the spelling, or that the record has been created in the right zone."));
         }
 
         foreach (var response in responses)

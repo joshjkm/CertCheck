@@ -217,6 +217,42 @@ public sealed class ScanCaaViewModelTests
         Assert.NotEmpty(vm.Findings);
     }
 
+    /// <summary>
+    /// Verifies that when a new scan stops the CAA and DNSSEC checks of the result shown and is then cancelled itself, the
+    /// result that stays on the page says they were cancelled instead of still checking.
+    /// </summary>
+    [Fact]
+    public async Task NewScanDuringFollowUps_ThenCancelled_DoesNotLeaveThemChecking()
+    {
+        using var silent = new SilentServer();
+        var (vm, stored) = await ShowNamedResult(null);
+        vm.Timeout = TimeSpan.FromSeconds(60);
+        vm.CaaCheck = async (_, cancellationToken) =>
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return Report("never.test");
+        };
+        vm.DnssecCheck = async (_, cancellationToken) =>
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException();
+        };
+        vm.ShowResult("www.example.test", stored);
+        Assert.True(vm.IsCheckingCaa);
+        Assert.Equal("Checking…", vm.ConnectionRows.Single(r => r.Label == "DNSSEC").Value);
+
+        var next = vm.ScanTargetAsync(silent.Target);
+        await WaitUntil(() => vm.Status == "Connecting…");
+        vm.ScanCommand.Cancel();
+        await next.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        Assert.Equal("Scan cancelled.", vm.Status);
+        Assert.True(vm.HasResult);
+        Assert.False(vm.IsCheckingCaa);
+        Assert.Equal("CAA check cancelled.", vm.CaaStatus);
+        Assert.Equal("Check cancelled", vm.ConnectionRows.Single(r => r.Label == "DNSSEC").Value);
+    }
+
     /// <summary>Verifies that a CAA check that fails says why CAA wasn't checked, keeping the scan result.</summary>
     [Fact]
     public async Task CaaCheckFails_SaysWhy()

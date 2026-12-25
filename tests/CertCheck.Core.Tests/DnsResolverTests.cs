@@ -280,6 +280,21 @@ public sealed class DnsResolverTests
     }
 
     /// <summary>
+    /// Verifies that a UDP answer cut off in the middle of a record, with the truncated flag set, is retried over TCP.
+    /// </summary>
+    [Fact]
+    public async Task Query_RetriesAnswersCutOffMidRecordOverTcp()
+    {
+        using var server = new TestDnsServer(new TestZone().A("big.example.test", "192.0.2.30")) { CutUdpAt = 55 };
+
+        var response = await (await Resolver(server)).QueryAsync("big.example.test", DnsRecordType.A, Ct);
+
+        Assert.True(response.Responded, response.Describe());
+        Assert.Single(response.Answers);
+        Assert.Contains(server.Queries, q => q.Transport == "tcp");
+    }
+
+    /// <summary>
     /// Verifies that the recursion desired flag is sent by default and not when recursion is turned off.
     /// </summary>
     [Fact]
@@ -414,6 +429,101 @@ public sealed class DnsResolverTests
         var record = Assert.Single((await (await Resolver(server)).QueryAsync("example.test", DnsRecordType.CAA, Ct)).Answers);
         Assert.Equal("ca.example; accounturi=https://ca.example/acct/1", record.Caa!.Value);
         Assert.Null(record.Text);
+    }
+
+    /// <summary>
+    /// Creates a resolver that queries <paramref name="servers"/> in order, like the DNS servers configured on this
+    /// computer.
+    /// </summary>
+    private static DnsClientResolver SystemResolver(params TestDnsServer[] servers) =>
+        new(servers.Select(s => new IPEndPoint(IPAddress.Loopback, s.Port)).ToList(), new DnsResolverOptions { Timeout = TimeSpan.FromSeconds(1) }, "System", isSystem: true);
+
+    /// <summary>Verifies that NXDOMAIN from the first system server is the answer: the next one isn't asked.</summary>
+    [Fact]
+    public async Task SystemServers_NameNotFound_IsFinal()
+    {
+        using var first = new TestDnsServer();
+        using var second = new TestDnsServer(new TestZone().A("internal.example.test", "192.0.2.99"));
+
+        var response = await SystemResolver(first, second).QueryAsync("internal.example.test", DnsRecordType.A, Ct);
+
+        Assert.Equal(DnsResponseStatus.NameError, response.Status);
+        Assert.Empty(second.Queries);
+    }
+
+    /// <summary>Verifies that the next system server is asked when the first refuses or doesn't answer.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SystemServers_RefusedOrSilent_AsksTheNextServer(bool refuse)
+    {
+        using var first = new TestDnsServer { Refuse = refuse, Silent = !refuse };
+        using var second = new TestDnsServer(new TestZone().A("www.example.test", "192.0.2.1"));
+
+        var response = await SystemResolver(first, second).QueryAsync("www.example.test", DnsRecordType.A, Ct);
+
+        Assert.Equal(DnsResponseStatus.NoError, response.Status);
+        Assert.Equal(second.Address, response.Server);
+    }
+
+    /// <summary>Verifies that a server's error is reported when the next system server doesn't answer.</summary>
+    [Fact]
+    public async Task SystemServers_RefusedThenSilent_ReportsTheRefusal()
+    {
+        using var first = new TestDnsServer { Refuse = true };
+        using var second = new TestDnsServer { Silent = true };
+
+        var response = await SystemResolver(first, second).QueryAsync("www.example.test", DnsRecordType.A, Ct);
+
+        Assert.Equal(DnsResponseStatus.Refused, response.Status);
+        Assert.Equal(first.Address, response.Server);
+    }
+
+    /// <summary>Verifies that when no system server answers, the error names all of them.</summary>
+    [Fact]
+    public async Task SystemServers_AllSilent_NamesEveryServer()
+    {
+        using var first = new TestDnsServer { Silent = true };
+        using var second = new TestDnsServer { Silent = true };
+
+        var response = await SystemResolver(first, second).QueryAsync("www.example.test", DnsRecordType.A, Ct);
+
+        Assert.Equal(DnsResponseStatus.Timeout, response.Status);
+        Assert.Contains(first.Address, response.Error);
+        Assert.Contains(second.Address, response.Error);
+    }
+
+    /// <summary>
+    /// Verifies that a response with a malformed record is reported as a failed query rather than thrown.
+    /// </summary>
+    [Theory]
+    [InlineData(DnsRecordType.TXT, new byte[] { 200, 65, 66 })] // The string's length is past the end of the record.
+    [InlineData(DnsRecordType.A, new byte[] { 1, 2, 3 })] // An IPv4 address has four bytes.
+    [InlineData(DnsRecordType.CAA, new byte[] { 0, 50, 105 })] // The tag's length is past the end of the record.
+    public async Task MalformedRecord_IsAFailedQuery(DnsRecordType type, byte[] rdata)
+    {
+        using var server = new TestDnsServer(new TestZone().Add("example.test", type, rdata));
+
+        var response = await (await Resolver(server)).QueryAsync("example.test", type, Ct);
+
+        Assert.Equal(DnsResponseStatus.NetworkError, response.Status);
+        Assert.Contains("malformed", response.Error);
+        Assert.Contains(server.Address, response.Error);
+    }
+
+    /// <summary>
+    /// Verifies that a name whose alias leads to a missing name is reported as a broken alias: the name itself exists.
+    /// </summary>
+    [Fact]
+    public async Task Lookup_DanglingAlias_NamesTheMissingTarget()
+    {
+        using var server = new TestDnsServer(new TestZone().Cname("www.example.test", "gone.cdn.test"));
+
+        var result = await DnsLookup.RunAsync(await Resolver(server), new DnsLookupRequest { Name = "www.example.test", Types = DnsLookup.CommonTypes }, cancellationToken: Ct);
+
+        var finding = Assert.Single(result.Findings, f => f.Code == FindingCode.DnsNameNotFound);
+        Assert.Equal((Severity.Warning, "www.example.test is an alias for gone.cdn.test, which does not exist (NXDOMAIN)"), (finding.Severity, finding.Title));
+        Assert.DoesNotContain("no records of any type", finding.Detail);
     }
 
     /// <summary>

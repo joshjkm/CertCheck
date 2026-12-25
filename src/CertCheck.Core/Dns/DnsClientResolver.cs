@@ -24,8 +24,8 @@ public sealed class DnsClientResolver : IDnsResolver
     /// <param name="options">The query settings; <see cref="DnsResolverOptions.Server"/> is ignored.</param>
     /// <param name="description">The text for <see cref="ServerDescription"/>.</param>
     /// <param name="isSystem">
-    /// Whether the servers are this computer's configured DNS servers; if so, a server that answers with an error is
-    /// skipped in favor of the next one, as the operating system would.
+    /// Whether the servers are this computer's configured DNS servers; if so, a server that answers with an error (e.g.
+    /// SERVFAIL or REFUSED, but not NXDOMAIN) is skipped in favor of the next one, as the operating system would.
     /// </param>
     /// <exception cref="DnsInputException"><paramref name="servers"/> is empty.</exception>
     public DnsClientResolver(IReadOnlyList<IPEndPoint> servers, DnsResolverOptions options, string description, bool isSystem)
@@ -50,9 +50,8 @@ public sealed class DnsClientResolver : IDnsResolver
             Recursion = options.Recursion,
             RequestDnsSecRecords = options.RequestDnsSec,
 
-            // With a specific server, report exactly what it answered. As the system resolver, behave like the
-            // operating system and move on to the next configured server after an error response.
-            ContinueOnDnsError = isSystem,
+            // QueryAsync decides when to ask the next server: DnsClient would also move on after NXDOMAIN.
+            ContinueOnDnsError = false,
             ContinueOnEmptyResponse = false,
             UseRandomNameServer = false,
             EnableAuditTrail = false,
@@ -151,22 +150,52 @@ public sealed class DnsClientResolver : IDnsResolver
     }
 
     /// <summary>
-    /// Queries one name on <see cref="Servers"/>. DNS and network failures are reported in the response, not thrown.
+    /// Queries one name on <see cref="Servers"/>, asking the next one when a server doesn't answer. With this computer's
+    /// servers (<see cref="IsSystem"/>), the next one is also asked after an error response, except NXDOMAIN, which is an
+    /// answer: the name doesn't exist. DNS and network failures are reported in the response, not thrown.
     /// </summary>
     /// <param name="name">The name to query.</param>
     /// <param name="type">The record type to query.</param>
     /// <param name="cancellationToken">Cancels the query.</param>
-    /// <returns>The response, or a timeout or network error response when no server answered.</returns>
+    /// <returns>
+    /// The response, else the first error response, or a timeout or network error response when no server answered.
+    /// </returns>
     /// <exception cref="DnsInputException"><paramref name="name"/> is not a valid DNS name.</exception>
     /// <exception cref="OperationCanceledException">The query was cancelled.</exception>
     public async Task<DnsResponse> QueryAsync(string name, DnsRecordType type, CancellationToken cancellationToken = default)
     {
         var stopwatch = Stopwatch.StartNew();
+        DnsResponse? error = null;
+        DnsResponse? failure = null;
+        foreach (var server in Servers)
+        {
+            var response = await QueryServerAsync(server, name, type, stopwatch, cancellationToken).ConfigureAwait(false);
+            if (!response.Responded)
+            {
+                failure = response;
+            }
+            else if (!IsSystem || response.Status is DnsResponseStatus.NoError or DnsResponseStatus.NameError)
+            {
+                return response;
+            }
+            else
+            {
+                error ??= response;
+            }
+        }
+
+        return error ?? failure!;
+    }
+
+    /// <summary>
+    /// Queries one name on one server. A failure's text names every server, since it is only reported when none answered.
+    /// </summary>
+    private async Task<DnsResponse> QueryServerAsync(IPEndPoint server, string name, DnsRecordType type, Stopwatch stopwatch, CancellationToken cancellationToken)
+    {
         var tried = string.Join(", ", Servers.Select(DnsNames.Format));
         try
         {
-            var response = await _client.QueryAsync(name, (QueryType)(int)type, QueryClass.IN, cancellationToken).ConfigureAwait(false);
-            stopwatch.Stop();
+            var response = await _client.QueryServerAsync([new NameServer(server)], name, (QueryType)(int)type, QueryClass.IN, cancellationToken).ConfigureAwait(false);
             var header = response.Header;
             var (status, text) = MapResponseCode(header.ResponseCode);
             return new DnsResponse
@@ -195,6 +224,12 @@ public sealed class DnsClientResolver : IDnsResolver
             return Failed(name, type, tried, stopwatch.Elapsed,
                 timeout ? DnsResponseStatus.Timeout : DnsResponseStatus.NetworkError,
                 timeout ? $"No response from {tried} within {seconds} s" : $"Query to {tried} failed: {ex.DnsError ?? ex.Message}");
+        }
+        catch (DnsResponseParseException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // The exception's own message is a dump of the response.
+            return Failed(name, type, tried, stopwatch.Elapsed, DnsResponseStatus.NetworkError,
+                $"The response from {DnsNames.Format(server)} is malformed: a record is damaged or cut short");
         }
         catch (Exception ex) when (ex is SocketException or IOException or ObjectDisposedException && !cancellationToken.IsCancellationRequested)
         {

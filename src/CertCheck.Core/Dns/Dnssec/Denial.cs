@@ -25,7 +25,14 @@ public enum DenialOutcome
 /// <param name="Reason">The explanation of the outcome, as a sentence fragment without a final period.</param>
 /// <param name="Kind">The kind of records the proof uses: "NSEC", "NSEC3" or "none".</param>
 /// <param name="Parameters">The NSEC3 parameters used (null for NSEC).</param>
-public sealed record DenialResult(DenialOutcome Outcome, string Reason, string Kind, Nsec3ParamData? Parameters = null);
+public sealed record DenialResult(DenialOutcome Outcome, string Reason, string Kind, Nsec3ParamData? Parameters = null)
+{
+    /// <summary>
+    /// Gets a value indicating whether the records show an unsigned delegation at the name: it has NS records and no DS.
+    /// Without it, a proof that there is no DS doesn't make the name an unsigned zone (RFC 6840 §4.4).
+    /// </summary>
+    public bool IsDelegation { get; init; }
+}
 
 /// <summary>
 /// Checks authenticated denial of existence (RFC 4035 §5.4 for NSEC, RFC 5155 §8 for NSEC3). The records passed in must
@@ -249,7 +256,7 @@ public static class Denial
             }
 
             return types.Contains(RrType.NS)
-                ? Ok(kind, $"{owner} is a delegation without DS records (an unsigned zone)")
+                ? Ok(kind, $"{owner} is a delegation without DS records (an unsigned zone)") with { IsDelegation = true }
                 : Ok(kind, $"{owner} has no DS records");
         }
 
@@ -507,7 +514,9 @@ public static class Denial
         /// <summary>
         /// Checks a NODATA proof: an NSEC3 matching <paramref name="name"/> whose type bitmap lacks
         /// <paramref name="type"/>; for DS, an opt-out NSEC3 covering the next closer name (an unsigned delegation);
-        /// otherwise an NSEC3 matching the wildcard at the closest encloser whose type bitmap lacks the type.
+        /// otherwise an NSEC3 matching the wildcard at the closest encloser whose type bitmap lacks the type. With or
+        /// without that wildcard, an opt-out NSEC3 over the next closer name only proves it insecurely (RFC 5155 §9.2): a
+        /// name that only has unsigned delegations below it needs no NSEC3 of its own there (§7.1).
         /// </summary>
         /// <param name="name">The name queried.</param>
         /// <param name="type">The record type the answer says doesn't exist at <paramref name="name"/>.</param>
@@ -535,9 +544,20 @@ public static class Denial
             if (Match(wildcard) is { } wildcardMatch)
             {
                 var proof = TypesProve(wildcardMatch.Data.Types, wildcard, type, "NSEC3");
-                return proof.Outcome == DenialOutcome.Proven
-                    ? Ok("NSEC3", $"{name} only matches the wildcard {wildcard}, which has no {RrType.Name(type)} records", _parameters)
-                    : proof with { Parameters = _parameters };
+                if (proof.Outcome != DenialOutcome.Proven)
+                {
+                    return proof with { Parameters = _parameters };
+                }
+
+                if (!cover!.OptOut)
+                {
+                    return Ok("NSEC3", $"{name} only matches the wildcard {wildcard}, which has no {RrType.Name(type)} records", _parameters);
+                }
+            }
+
+            if (cover!.OptOut)
+            {
+                return new DenialResult(DenialOutcome.OptOut, $"{nextCloser} falls in an NSEC3 opt-out range, where unsigned delegations and the names above them aren't listed", "NSEC3", _parameters);
             }
 
             return Fail("NSEC3", $"no NSEC3 record proves that {name} has no {RrType.Name(type)} records (the next closer name {nextCloser} is covered, but nothing matches {name} or {wildcard})", _parameters);

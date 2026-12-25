@@ -81,7 +81,8 @@ a USB stick or network share and keeps its settings. That includes the window si
 the theme, the output folder, organization fields, PFX options, recent scan targets, the saved Scan List with its two options and recently used DNS servers. No
 keys or passwords are stored. A saved position that would put the title bar off-screen (another computer, or a monitor that's been
 removed) is ignored and the window is centered, sized to fit the screen. If the program folder is read-only
-(e.g. under `Program Files`), settings are saved to `%APPDATA%\CertCheck\settings.json` instead.
+(e.g. under `Program Files`), settings are saved to `%APPDATA%\CertCheck\settings.json` instead, and read from there
+at the next start.
 On macOS, nothing is ever written inside `CertCheck.app` (that would break its code signature): settings, `cacert.pem`,
 the CCADB list and the Public Suffix List are kept in `~/Library/Application Support/CertCheck` (see
 [macOS](docs/install/macos.md)).
@@ -188,6 +189,8 @@ expected, never replaces the copy in use. Hover the engine box for its state.
     verification is repeated trusting Mozilla's copy of that root.
   * Root that this computer explicitly distrusts (in the "Disallowed" store), even if Mozilla's list still has it:
     error, "Root explicitly distrusted on this computer". Verification isn't repeated trusting it.
+  * Server certificate or intermediate that this computer explicitly distrusts: error, "Certificate explicitly
+    distrusted on this computer", even when the chain ends at a trusted root.
   * Root certificates in the chain get an "In / Not in Mozilla's root list" badge.
 * Expired, not-yet-valid and expiring-within-30-days certificates; SHA-1/MD5 signatures; RSA < 2048 bits;
   issuers that aren't CAs or may not sign certificates; leaf without SANs or without the TLS server EKU.
@@ -198,7 +201,8 @@ expected, never replaces the copy in use. Hover the engine box for its state.
 * `EVP_PKEY_eq` + `X509_check_private_key`, a pairwise consistency check, and side-by-side
   **modulus MD5** values identical to `openssl x509 -noout -modulus -in cert.crt | openssl md5` (RSA), plus
   public key SHA-256 for every key type.
-* PKCS#8, encrypted PKCS#8 and traditional RSA/EC keys (encrypted keys prompt for the passphrase).
+* PKCS#8, encrypted PKCS#8 and traditional RSA/EC keys (encrypted keys prompt for the passphrase). A key encrypted with an
+  old cipher that OpenSSL no longer enables (DES, RC2) is reported with the command that converts it.
 
 **Revocation (OCSP / CRL)**
 * Checked like a client does: the OCSP response stapled by the server (website scan), then the OCSP responder in the
@@ -305,8 +309,9 @@ there is no history.
   suggested when a query got no answer.
 * Each address's certificate, as presented over STARTTLS, is matched against the records: DANE-EE (3) matches the
   server's certificate or public key, whatever its name and dates; DANE-TA (2) matches a CA certificate the server
-  sends, which must issue its certificate, and the name must match the MX host. Selectors 0 and 1 and matching types 0,
-  1 (SHA-256) and 2 (SHA-512) are supported (OpenSSL); PKIX usages (0, 1) aren't used by SMTP and are reported as such.
+  sends, which must issue its certificate, and the certificate must be valid for the host with the TLSA records or for
+  the mail domain (RFC 7672 §3.2.2). Selectors 0 and 1 and matching types 0, 1 (SHA-256) and 2 (SHA-512) are supported
+  (OpenSSL); PKIX usages (0, 1) aren't used by SMTP and are reported as such.
 * Not ranked by the MTA-STS mode (senders that use DANE, such as Postfix and Exchange Online, hold the mail on these):
   a certificate that matches no record (error, with the certificate's `3 1 1` value to publish), no STARTTLS for a host
   with TLSA records (error), and a TLSA lookup that fails for a host where DANE applies (bogus, or SERVFAIL for the
@@ -328,7 +333,7 @@ there is no history.
 * Reported: no redirect where one was expected (warning), 3xx without a Location (error), a Location that isn't an
   http(s) URL, temporary redirects (302/303/307, info), HTTPS → HTTP downgrades (error), loops and too many redirects
   (error), a final page that isn't HTTPS (warning) or answers 4xx/5xx (error), more than 3 redirects (info), and HSTS on
-  the final page.
+  the final page: enabled, missing or turned off with `max-age=0` (info), or not valid, so browsers ignore it (warning).
 * **Connect to** (optional): an IP address or host name used instead of DNS for the requested URL's host, for every
   request to that host (http and https, ports from the URL). The Host header, SNI and certificate name check still use
   the URL's host, like `curl --resolve`. Other hosts in the chain are resolved normally.
@@ -343,8 +348,9 @@ there is no history.
   no mail. Microsoft 365, Google Workspace, Proofpoint, Mimecast and others are recognized from the MX hosts.
 * **SPF** (RFC 7208): exactly one `v=spf1` record; every term's syntax (unknown mechanisms, bad IPv4 / IPv6 ranges,
   duplicate modifiers); `include:` and `redirect=` are followed (loops detected) and the DNS-lookup terms (include, a,
-  mx, ptr, exists, redirect) are counted across the whole tree against the limit of 10; includes without an SPF record
-  (permerror); `+all` (error), `?all` / no `all` (warning), `~all` (info); `ptr` (deprecated); terms after `all`;
+  mx, ptr, exists, redirect) are counted across the whole tree against the limit of 10, and the a, mx and exists terms
+  that find nothing against the limit of 2 (error); includes without an SPF record (permerror); `+all`, an include that ends with it, or a range with prefix length 0 such as `ip4:0.0.0.0/0` (error);
+  `?all` / no `all` (warning), `~all` (info); `ptr` (deprecated); terms after `all` (never used, so not counted);
   macros. The include tree is shown with each record's lookup count.
 * **DMARC** (RFC 7489): `_dmarc.<domain>`, or, when it has none, the record of its organizational domain (its
   `sp=` applies). The organizational domain is the name registered under a public suffix, found with the
@@ -384,8 +390,8 @@ there is no history.
   (mail clients check certificates strictly), except a name mismatch, which is a warning (clients may use another name,
   e.g. smtp.example.com, which Scan Website can check). A port a host doesn't serve (every address refuses it, or accepts
   the connection and drops it, as front ends do) is info, once per host or once for the whole check: submission is often
-  handled by other servers (e.g. smtp.office365.com). SMTP without STARTTLS on 587, and failures on only some addresses,
-  are warnings. Each MX host card lists its rows for every port, with the port in front of each row.
+  handled by other servers (e.g. smtp.office365.com). SMTP without STARTTLS on 587, a TLS handshake that fails after
+  STARTTLS, and failures on only some addresses, are warnings. Each MX host card lists its rows for every port, with the port in front of each row.
 
 **DNS lookups (all three pages)**
 * Queries are built and sent by the [DnsClient](https://github.com/MichaCo/DnsClient.NET) library (UDP, with TCP when a

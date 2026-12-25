@@ -110,10 +110,12 @@ public sealed class MailTlsChecker(TlsScanner scanner, int port = 25, MailServic
     /// <param name="cancellationToken">Cancels the check.</param>
     /// <param name="dane">The DANE lookups of the MX hosts (see <see cref="DaneAnalyzer"/>): each address's certificate
     /// is matched against its host's TLSA records when senders use them.</param>
+    /// <param name="mailDomains">The mail domain, and the name it is an alias for if any: DANE-TA accepts a certificate
+    /// for them as well as one for the MX host (RFC 7672 §3.2.2).</param>
     /// <returns>The report, or null when no host has an address to scan.</returns>
     /// <exception cref="OperationCanceledException">The check was cancelled.</exception>
     public async Task<MailTlsReport?> CheckAsync(IReadOnlyList<MailServer> servers, MtaStsMode mode, TimeSpan timeout,
-        DateTimeOffset? now = null, CancellationToken cancellationToken = default, IReadOnlyList<MailDane>? dane = null)
+        DateTimeOffset? now = null, CancellationToken cancellationToken = default, IReadOnlyList<MailDane>? dane = null, IReadOnlyList<string>? mailDomains = null)
     {
         var hosts = servers.Where(s => s.Addresses.Count > 0).ToList();
         if (hosts.Count == 0)
@@ -135,7 +137,7 @@ public sealed class MailTlsChecker(TlsScanner scanner, int port = 25, MailServic
         var outcomes = scans.Select(s => s.Select(t => t.Result).ToList()).ToList();
         var portBlocked = outcomes.SelectMany(o => o).All(o => !o.Connected);
         var results = hosts.Select((server, i) => HostResult(server, outcomes[i], mode, portBlocked,
-            dane?.FirstOrDefault(d => string.Equals(d.Host, server.Host, StringComparison.OrdinalIgnoreCase)), now)).ToList();
+            dane?.FirstOrDefault(d => string.Equals(d.Host, server.Host, StringComparison.OrdinalIgnoreCase)), mailDomains ?? [], now)).ToList();
         return new MailTlsReport(mode, results, portBlocked, portBlocked ? [PortBlockedFinding()] : [], port, service);
     }
 
@@ -187,7 +189,8 @@ public sealed class MailTlsChecker(TlsScanner scanner, int port = 25, MailServic
     /// Builds the result of one MX host: on port 25, each address's findings ranked for the MTA-STS mode and matched
     /// against DANE, then merged for the host; submission ports are handled by <see cref="ClientHostResult"/>.
     /// </summary>
-    private MailHostTls HostResult(MailServer server, List<Outcome> outcomes, MtaStsMode mode, bool portBlocked, MailDane? dane, DateTimeOffset? now)
+    private MailHostTls HostResult(MailServer server, List<Outcome> outcomes, MtaStsMode mode, bool portBlocked, MailDane? dane, IReadOnlyList<string> mailDomains,
+        DateTimeOffset? now)
     {
         if (service != MailService.Relay)
         {
@@ -198,7 +201,9 @@ public sealed class MailTlsChecker(TlsScanner scanner, int port = 25, MailServic
         var addresses = outcomes
             .Select(o =>
             {
-                var match = dane is { Applies: true } && o.Scan is { } scan ? TlsaMatcher.Match(dane.Records, scan, now) : null;
+                var match = dane is { Applies: true } && o.Scan is { } scan
+                    ? TlsaMatcher.Match(dane.Records, scan, now, mailDomains.Prepend(dane.TlsaHost).Distinct(StringComparer.OrdinalIgnoreCase).ToList())
+                    : null;
                 var findings = AddressFindings(o, mode, portBlocked, ipv4Connected).Concat(DaneFindings(server.Host, o, dane, match)).ToList();
                 return new MailAddressResult(o.Address, o.Scan, o.Failure?.Message, o.Failure?.Kind, findings, Shorten(o.Scan?.SmtpBanner ?? o.Failure?.Banner), match);
             })
@@ -297,10 +302,11 @@ public sealed class MailTlsChecker(TlsScanner scanner, int port = 25, MailServic
 
         // When every address refuses, or accepts the connection and then drops it without TLS (or an SMTP greeting),
         // the service is not there (front ends often accept any port). That is said once for the host, as Info, since
-        // submission is often handled elsewhere. A failure on only some addresses, or SMTP without STARTTLS, is still
-        // reported as a problem.
+        // submission is often handled elsewhere. A failure on only some addresses, SMTP without STARTTLS, or a handshake
+        // that fails after the server agreed to STARTTLS, is still reported as a problem.
         var notOffered = outcomes.All(o => o.Scan is null &&
-                                           o.Failure?.Kind is TlsFailureKind.ConnectFailed or TlsFailureKind.HandshakeFailed or TlsFailureKind.NoGreeting);
+                                           (o.Failure?.Kind is TlsFailureKind.ConnectFailed or TlsFailureKind.NoGreeting ||
+                                            (service == MailService.Submissions && o.Failure?.Kind == TlsFailureKind.HandshakeFailed)));
         var addresses = outcomes
             .Select(o => new MailAddressResult(o.Address, o.Scan, o.Failure?.Message, o.Failure?.Kind,
                 notOffered ? [] : ClientAddressFindings(o, hostConnected, ipv4Connected), Shorten(o.Scan?.SmtpBanner ?? o.Failure?.Banner), Service: service))

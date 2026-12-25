@@ -178,6 +178,11 @@ public sealed partial class DnssecViewModel : ViewModelBase
     private readonly ISettingsStore? _settings;
     private readonly Func<DnssecRequest, CancellationToken, Task<DnssecResult>> _check;
     private DnssecResult? _result;
+    /// <summary>
+    /// Counts the names opened from other pages: one that waited for a running check to stop is dropped when another was
+    /// opened meanwhile.
+    /// </summary>
+    private int _opened;
 
     /// <summary>Initializes a new instance of the <see cref="DnssecViewModel"/> class.</summary>
     /// <param name="platform">The platform services, for the clipboard.</param>
@@ -248,14 +253,25 @@ public sealed partial class DnssecViewModel : ViewModelBase
     /// <summary>Gets the findings of the result, in display order.</summary>
     public ObservableCollection<FindingViewModel> Findings { get; } = [];
 
-    /// <summary>Fills in a name and type (e.g. from DNS Lookup) and runs the check.</summary>
+    /// <summary>
+    /// Fills in a name and type (e.g. from DNS Lookup) and runs the check. A check that is running is cancelled, and the
+    /// new one starts once it has stopped, unless another name is opened meanwhile.
+    /// </summary>
     /// <param name="name">The name to check.</param>
     /// <param name="type">The record type's number; the first type in the list when the page can't check it.</param>
     public async Task OpenAsync(string name, int type)
     {
+        var opened = ++_opened;
         Name = name;
         SelectedType = TypeOptions.FirstOrDefault(o => o.Type == type) ?? TypeOptions[0];
-        if (CheckCommand.CanExecute(null))
+        if (CheckCommand.IsRunning && CheckCommand.ExecutionTask is { } running)
+        {
+            // CheckAsync catches its exceptions, so this only waits.
+            CheckCommand.Cancel();
+            await running;
+        }
+
+        if (opened == _opened && CheckCommand.CanExecute(null))
         {
             await CheckCommand.ExecuteAsync(null);
         }
@@ -285,7 +301,7 @@ public sealed partial class DnssecViewModel : ViewModelBase
             Apply(result);
             if (result.Rcode >= 0)
             {
-                DnsServer.Remember();
+                DnsServer.Remember(request.Server);
             }
 
             Status = null;

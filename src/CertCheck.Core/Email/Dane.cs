@@ -76,8 +76,10 @@ public static class TlsaMatcher
     /// <param name="records">The host's TLSA records.</param>
     /// <param name="scan">The STARTTLS scan of one of the host's addresses.</param>
     /// <param name="now">The time at which DANE-TA checks the certificates' dates (default: now).</param>
+    /// <param name="names">The names DANE-TA accepts in the server's certificate, any of which will do (RFC 7672 §3.2.2):
+    /// the host the TLSA records belong to and the mail domain (default: the name the server was scanned as).</param>
     /// <returns>The record that matched, or why none did (with the server key's <c>3 1 1</c> value).</returns>
-    public static TlsaMatchResult Match(IReadOnlyList<TlsaRecord> records, TlsScanResult scan, DateTimeOffset? now = null)
+    public static TlsaMatchResult Match(IReadOnlyList<TlsaRecord> records, TlsScanResult scan, DateTimeOffset? now = null, IReadOnlyList<string>? names = null)
     {
         var usable = records.Where(r => r.UsableForSmtp).ToList();
         if (usable.Count == 0)
@@ -100,9 +102,10 @@ public static class TlsaMatcher
             }
         }
 
-        // DANE-TA: a CA certificate the server sends, which must issue the server's certificate, and the server's name
-        // must match (RFC 7672 §3.1.2).
-        var nameMatches = !scan.Analysis.Findings.Any(f => f.Code == FindingCode.HostnameMismatch);
+        // DANE-TA: a CA certificate the server sends, which must issue the server's certificate, and one of the names
+        // must match (RFC 7672 §3.1.2 and §3.2.2).
+        var accepted = names ?? (scan.ServerName is { } scannedAs ? [scannedAs] : []);
+        var nameMatches = MatchesAnyName(served[0], accepted);
         var chain = scan.Analysis.Chain.Select(e => e.Certificate).ToList();
         string? taProblem = null;
         foreach (var record in usable.Where(r => r.Usage == 2))
@@ -118,7 +121,7 @@ public static class TlsaMatcher
 
                 if (!nameMatches)
                 {
-                    taProblem = $"TLSA {record.Parameters} matches the CA {certificate.DisplayName}, but the server's certificate isn't valid for the MX host name (DANE-TA checks the name)";
+                    taProblem = $"TLSA {record.Parameters} matches the CA {certificate.DisplayName}, but the server's certificate isn't valid for {string.Join(" or ", accepted)} (DANE-TA checks the name)";
                     continue;
                 }
 
@@ -222,6 +225,22 @@ public static class TlsaMatcher
         }
     }
 
+    /// <summary>
+    /// Returns whether a certificate is valid for one of the names; not when OpenSSL cannot read the certificate.
+    /// </summary>
+    private static bool MatchesAnyName(CertificateInfo certificate, IReadOnlyList<string> names)
+    {
+        try
+        {
+            using var ossl = OsslCertificate.FromPem(certificate.Pem);
+            return names.Any(ossl.MatchesHost);
+        }
+        catch (OpenSslException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Returns the DER a selector names: the whole certificate (0) or its SubjectPublicKeyInfo (1).</summary>
     private static byte[] Data(CertificateInfo certificate, int selector)
     {
@@ -251,6 +270,8 @@ public static class TlsaMatcher
 public sealed record MailDane(string Host, string TlsaName, DnssecStatus Status, IReadOnlyList<TlsaRecord> Records, bool Applies, bool LookupFailed,
     IReadOnlyList<Finding> Findings)
 {
+    /// <summary>What comes before the host in the name of its TLSA records for mail (port 25, TCP).</summary>
+    internal const string TlsaPrefix = "_25._tcp.";
     /// <summary>The <see cref="NotCheckedReason"/> when a DNSSEC check the outcome rests on is inconclusive.</summary>
     public const string Inconclusive = "DNSSEC inconclusive";
     /// <summary>The <see cref="NotCheckedReason"/> when the domain's MX records fail DNSSEC validation.</summary>
@@ -264,6 +285,9 @@ public sealed record MailDane(string Host, string TlsaName, DnssecStatus Status,
     /// <see cref="MxBogus"/> or <see cref="AddressesBogus"/>.
     /// </summary>
     public string? NotCheckedReason { get; init; }
+
+    /// <summary>Gets the host the TLSA records belong to: the MX host, or the name it is an alias for.</summary>
+    public string TlsaHost => TlsaName.StartsWith(TlsaPrefix, StringComparison.Ordinal) ? TlsaName[TlsaPrefix.Length..] : Host;
 
     /// <summary>Gets a value indicating whether DANE was left unchecked (see <see cref="NotCheckedReason"/>).</summary>
     public bool NotChecked => NotCheckedReason is not null;
@@ -323,7 +347,7 @@ public sealed class DaneAnalyzer(DnssecValidator validator)
 
         var (tlsaName, tlsa) = hostTlsa is null
             ? await TlsaAsync(candidates, now, cancellationToken).ConfigureAwait(false)
-            : ($"_25._tcp.{host}", await hostTlsa.ConfigureAwait(false));
+            : (MailDane.TlsaPrefix + host, await hostTlsa.ConfigureAwait(false));
         var (records, malformed) = Records(tlsa);
         var findings = new List<Finding>();
         var mx = mxDnssec.Status;
@@ -430,7 +454,7 @@ public sealed class DaneAnalyzer(DnssecValidator validator)
 
     /// <summary>Looks up and validates the TLSA records for port 25 of a host (<c>_25._tcp.&lt;host&gt;</c>).</summary>
     private Task<DnssecResult> Tlsa(string host, DateTimeOffset? now, CancellationToken cancellationToken) =>
-        validator.ValidateAsync(DnsName.Parse($"_25._tcp.{host}"), RrType.TLSA, now, cancellationToken);
+        validator.ValidateAsync(DnsName.Parse(MailDane.TlsaPrefix + host), RrType.TLSA, now, cancellationToken);
 
     /// <summary>
     /// Picks the address lookup (A or AAAA) that decides for the host, and returns it with its status as DANE sees it
@@ -486,7 +510,7 @@ public sealed class DaneAnalyzer(DnssecValidator validator)
             var found = Records(result).Records.Count > 0;
             if (chosen is not { } kept || found || Unknown(result.Status) || Records(kept.Result).Records.Count == 0)
             {
-                chosen = ($"_25._tcp.{candidate}", result);
+                chosen = (MailDane.TlsaPrefix + candidate, result);
             }
 
             if (Unknown(result.Status) || (found && result.Status == DnssecStatus.Secure))

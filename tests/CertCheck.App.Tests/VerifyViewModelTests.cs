@@ -94,6 +94,30 @@ public sealed class VerifyViewModelTests : IDisposable
         Assert.False(vm.BuildPfxCommand.CanExecute(null));
     }
 
+    /// <summary>
+    /// Verifies that a chain too long to follow to its root blocks export: the file would lack the certificates above.
+    /// </summary>
+    [Fact]
+    public async Task ChainTooLong_BlocksExport()
+    {
+        var issuer = Pki.Root;
+        var chain = string.Empty;
+        for (var i = 0; i < 13; i++)
+        {
+            issuer = TestPki.Intermediate(issuer, $"Long CA {i}");
+            chain = issuer.CertPem + chain;
+        }
+
+        var leaf = TestPki.Leaf(issuer, "www.example.test");
+        var vm = CreateViewModel();
+        vm.CertificateText = leaf.CertPem + chain;
+        vm.KeyText = leaf.KeyPem;
+
+        await vm.AnalyzeAsync();
+
+        Assert.Contains("too long", vm.ExportBlockedReason);
+    }
+
     /// <summary>Verifies that a missing intermediate can be downloaded through AIA, completing the chain.</summary>
     [Fact]
     public async Task MissingIntermediate_CanBeFetched()
@@ -188,6 +212,46 @@ public sealed class VerifyViewModelTests : IDisposable
 
         // One trust store for the download and one for the analysis it runs: the added chain doesn't also start one.
         Assert.Equal(2, Volatile.Read(ref trustStores));
+    }
+
+    /// <summary>Verifies that cancelling just as the download completes adds nothing to the inputs.</summary>
+    [Fact]
+    public async Task FetchMissing_CancelledAsTheDownloadCompletes_AddsNothing()
+    {
+        VerifyViewModel? vm = null;
+        vm = CreateViewModel(new CancelledAtTheEndDownloader(Pki.Intermediate.Certificate.RawData, () => vm!.FetchMissingCancelCommand.Execute(null)));
+        vm.CertificateText = Pki.Leaf.CertPem;
+        vm.KeyText = Pki.Leaf.KeyPem;
+        await vm.AnalyzeAsync();
+
+        await vm.FetchMissingCommand.ExecuteAsync(null);
+
+        Assert.Equal("Download cancelled.", vm.FetchStatus);
+        Assert.Empty(vm.ChainText);
+    }
+
+    /// <summary>
+    /// Verifies that Clear also unticks "Include the root CA", so the choice doesn't carry over to the next certificate.
+    /// </summary>
+    [Fact]
+    public async Task Clear_UnticksIncludeRoot()
+    {
+        var vm = CreateViewModel();
+        vm.CertificateText = Pki.Leaf.CertPem + Pki.Intermediate.CertPem;
+        vm.KeyText = Pki.Leaf.KeyPem;
+        await vm.AnalyzeAsync();
+        vm.IncludeRoot = true;
+
+        vm.ClearCommand.Execute(null);
+
+        Assert.False(vm.IncludeRoot);
+        Assert.False(vm.CanIncludeRoot);
+
+        vm.CertificateText = Pki.Leaf.CertPem + Pki.Intermediate.CertPem;
+        vm.KeyText = Pki.Leaf.KeyPem;
+        await vm.AnalyzeAsync();
+        Assert.True(vm.CanIncludeRoot);
+        Assert.False(vm.IncludeRoot);
     }
 
     /// <summary>Verifies that a downloaded root the OS trusts isn't added, and the chain becomes trusted.</summary>

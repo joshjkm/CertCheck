@@ -98,10 +98,15 @@ public sealed class EmailChecker(IDnsResolver resolver, IMtaStsPolicyFetcher? po
             ? await new DaneAnalyzer(dnssec).AnalyzeAsync(mx.Servers, mxDnssec, request.Now, cancellationToken).ConfigureAwait(false)
             : null;
 
+        // The names senders that use DANE accept in a certificate: the domain, and the name that has the MX records if the
+        // domain is an alias.
+        var mailDomains = (dnssecResult.Result?.Answer ?? []).Where(a => a.Type == RrType.MX).Select(a => a.Owner.ToString()).Prepend(domain)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
         // The MTA-STS mode ranks the mail server findings, so the mail server TLS check runs once the mode is known.
         // The submission ports are checked at the same time.
         var relay = request.CheckMailServerTls && mailTlsScanner is not null
-            ? new MailTlsChecker(mailTlsScanner, MailPort).CheckAsync(mx.Servers, mtaSts.Result.Mode, request.MailTlsTimeout, request.Now, cancellationToken, dane)
+            ? new MailTlsChecker(mailTlsScanner, MailPort).CheckAsync(mx.Servers, mtaSts.Result.Mode, request.MailTlsTimeout, request.Now, cancellationToken, dane, mailDomains)
             : Task.FromResult<MailTlsReport?>(null);
         var submission = request.CheckSubmissionTls && mailTlsScanner is not null
             ? new[] { (SubmissionPort, MailService.Submission), (SubmissionsPort, MailService.Submissions) }

@@ -54,9 +54,10 @@ public sealed class PublicSuffixListUpdater(IReadOnlyList<string> folders, HttpC
 
     /// <inheritdoc />
     /// <remarks>
-    /// The built-in copy is used when it is newer than the local one, which still records when the list was checked.
+    /// The built-in copy is used when it is newer than the local one, which still records when the list was checked. A
+    /// damaged local copy records nothing, so the list is downloaded again at once.
     /// </remarks>
-    protected override DateTimeOffset LastChecked(PublicSuffixList? current) => LocalDataFile.LastChecked(current?.Location ?? LocalCopies.FirstOrDefault());
+    protected override DateTimeOffset LastChecked(PublicSuffixList? current) => LocalDataFile.LastChecked(current?.Location ?? base.LoadLocal()?.Location);
 
     /// <inheritdoc />
     protected override PublicSuffixList Newest(PublicSuffixList list) =>

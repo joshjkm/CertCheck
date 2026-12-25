@@ -344,7 +344,72 @@ public sealed class DnssecValidatorTests
         Assert.Contains("opt-out", result.Reason);
     }
 
+    /// <summary>
+    /// Verifies that a name matching a wildcard that lacks the type is insecure when the NSEC3 that covers the next closer
+    /// name has opt-out, and secure without opt-out.
+    /// </summary>
+    [Theory]
+    [InlineData(true, DnssecStatus.Insecure)]
+    [InlineData(false, DnssecStatus.Secure)]
+    public async Task WildcardNoData_InAnNsec3Zone_DependsOnOptOut(bool optOut, DnssecStatus expected)
+    {
+        // RFC 5155 §9.2 covers every closest encloser proof, so also the one of a wildcard NODATA answer (§8.7).
+        var network = TestDnssecNetwork.Standard(TestDenialKind.Nsec3);
+        network.Zone("example.test").OptOut = optOut;
+        network.Zone("example.test").Add("*.wild 300 IN A 192.0.2.99");
+
+        var result = await Validate(network.SignAll(), "anything.wild.example.test", RrType.AAAA);
+
+        Assert.True(result.Status == expected, $"{result.Status}: {result.Reason}");
+    }
+
     // ---- Insecure ----
+
+    /// <summary>
+    /// Verifies that a zone below an unsigned one is insecure even when its DS query fails: no DS there could make it
+    /// secure.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedDsQuery_BelowAnUnsignedZone_IsInsecure(bool silent)
+    {
+        var network = new TestDnssecNetwork();
+        network.Add(new TestSignedZone(".", TestKey.Ecdsa(true), TestKey.Ecdsa(false)));
+        network.Add(new TestSignedZone("test", TestKey.Ecdsa(true), TestKey.Ecdsa(false)));
+        network.Add(new TestSignedZone("example.test"));
+        network.Add(new TestSignedZone("sub.example.test")).Add("www 300 IN A 192.0.2.1");
+        network.SignAll();
+        var sub = DnsName.Parse("sub.example.test");
+        if (silent)
+        {
+            network.Silent.Add((sub, RrType.DS));
+        }
+        else
+        {
+            network.Failures[sub] = 2;
+        }
+
+        var result = await Validate(network, "www.sub.example.test");
+
+        Assert.True(result.Status == DnssecStatus.Insecure, $"{result.Status}: {result.Reason}");
+        Assert.Contains("below the unsigned zone example.test", result.Reason);
+    }
+
+    /// <summary>
+    /// Verifies that a failed DS query below a signed zone stays indeterminate, and that the reason names the query.
+    /// </summary>
+    [Fact]
+    public async Task FailedDsQuery_BelowASignedZone_IsIndeterminate()
+    {
+        var network = WithUnsignedChild().SignAll();
+        network.Silent.Add((DnsName.Parse("sub.example.test"), RrType.DS));
+
+        var result = await Validate(network, "plain.sub.example.test");
+
+        Assert.True(result.Status == DnssecStatus.Indeterminate, $"{result.Status}: {result.Reason}");
+        Assert.Contains("DS records of sub.example.test", result.Reason);
+    }
 
     /// <summary>Verifies that an unsigned zone with a proven missing DS is insecure, reported as information.</summary>
     [Theory]
@@ -922,5 +987,227 @@ public sealed class DnssecValidatorTests
         Assert.Equal(DnssecStatus.Secure, result.Status);
         Assert.Equal(Severity.Info, Single(result, FindingCode.DnssecCdsPending).Severity);
         Assert.Single(result.NameZone!.Cds);
+    }
+
+    /// <summary>
+    /// Returns the standard network with an unsigned zone, sub.example.test, below the signed example.test; the caller
+    /// signs it.
+    /// </summary>
+    private static TestDnssecNetwork WithUnsignedChild()
+    {
+        var network = TestDnssecNetwork.Standard();
+        network.Add(new TestSignedZone("sub.example.test")).Add("plain 300 IN A 192.0.2.9");
+        return network;
+    }
+
+    /// <summary>
+    /// Verifies that an NSEC record expanded from a wildcard is no proof that a name has no records: replayed for a name
+    /// that exists, its signature verifies, but it only describes the wildcard (RFC 4035 §5.4, CVE-2017-15105).
+    /// </summary>
+    [Fact]
+    public async Task NsecExpandedFromAWildcard_IsNotAProof()
+    {
+        var network = TestDnssecNetwork.Standard();
+        var zone = network.Zone("example.test");
+        zone.Add("* 300 IN TXT \"x\"");
+        network.SignAll();
+        var name = DnsName.Parse("www.example.test");
+        List<WireRecord> authority =
+        [
+            .. SignedAt(zone, "example.test", RrType.SOA),
+            .. SignedAt(zone, "*.example.test", RrType.NSEC).Select(r => new WireRecord(name, r.Type, r.Class, r.Ttl, r.Rdata)),
+        ];
+        network.Tamper = m => m.QuestionName == name && m.QuestionType == RrType.A
+            ? new DnsMessage { IsResponse = true, QuestionName = m.QuestionName, QuestionType = m.QuestionType, Authority = authority, HasEdns = true }
+            : m;
+
+        var result = await Validate(network, "www.example.test");
+
+        Assert.Equal(DnssecStatus.Bogus, result.Status);
+        Assert.Contains(result.Denial!.Signatures, s => s.State == SignatureState.Mismatch);
+    }
+
+    /// <summary>
+    /// Verifies that a CNAME in an unsigned zone is insecure, not bogus, when it points into a signed zone above it or
+    /// elsewhere.
+    /// </summary>
+    [Theory]
+    [InlineData("www.example.test")]
+    [InlineData("example.test")]
+    [InlineData("x.other.test")]
+    public async Task CnameFromAnUnsignedZoneIntoASignedOne_IsInsecure(string target)
+    {
+        var network = WithUnsignedChild();
+        network.Zone("example.test").Add("@ 300 IN A 192.0.2.77");
+        network.Zone("sub.example.test").Add($"www 300 IN CNAME {target}.");
+        network.Add(new TestSignedZone("other.test", TestKey.Ecdsa(true), TestKey.Ecdsa(false))).Add("x 300 IN A 192.0.2.50");
+
+        var result = await Validate(network.SignAll(), "www.sub.example.test");
+
+        Assert.True(result.Status == DnssecStatus.Insecure, $"{result.Status}: {result.Reason}");
+    }
+
+    /// <summary>
+    /// Verifies that a signed CNAME, from a wildcard or not, to a name in an unsigned zone without records of the type is
+    /// insecure, not bogus.
+    /// </summary>
+    [Theory]
+    [InlineData("*")]
+    [InlineData("alias")]
+    public async Task SignedCnameToANameWithoutRecordsInAnUnsignedZone_IsInsecure(string owner)
+    {
+        var network = WithUnsignedChild();
+        network.Zone("example.test").Add($"{owner} 300 IN CNAME plain.sub.example.test.");
+
+        var result = await Validate(network.SignAll(), "alias.example.test", RrType.AAAA);
+
+        Assert.True(result.Status == DnssecStatus.Insecure, $"{result.Status}: {result.Reason}");
+    }
+
+    /// <summary>
+    /// Verifies that unsigned records are indeterminate, not bogus, when the query for the zone that holds them fails:
+    /// they may be in an unsigned zone below the signed one.
+    /// </summary>
+    [Fact]
+    public async Task UnsignedRecordsWhoseZoneCantBeFound_AreIndeterminate()
+    {
+        var network = WithUnsignedChild();
+        network.Zone("sub.example.test").Add("@ 300 IN A 192.0.2.8");
+        network.SignAll();
+        network.Silent.Add((DnsName.Parse("sub.example.test"), RrType.SOA));
+
+        var result = await Validate(network, "sub.example.test");
+
+        Assert.True(result.Status == DnssecStatus.Indeterminate, $"{result.Status}: {result.Reason}");
+        Assert.Contains("SOA", result.Reason);
+        Assert.Equal(-1, result.FailedQueryRcode);
+    }
+
+    /// <summary>
+    /// Verifies that a negative answer without an authority section is indeterminate, not bogus, when the query for the
+    /// zone that holds the name fails too.
+    /// </summary>
+    [Fact]
+    public async Task EmptyAnswerWhoseZoneCantBeFound_IsIndeterminate()
+    {
+        var network = WithUnsignedChild().SignAll();
+        var name = DnsName.Parse("sub.example.test");
+        network.Silent.Add((name, RrType.SOA));
+        AnswerWith(network, "sub.example.test", []);
+
+        var result = await Validate(network, "sub.example.test");
+
+        Assert.True(result.Status == DnssecStatus.Indeterminate, $"{result.Status}: {result.Reason}");
+    }
+
+    /// <summary>
+    /// Verifies that a DS answer without records is indeterminate, not bogus, when the query for the parent zone fails
+    /// too.
+    /// </summary>
+    [Fact]
+    public async Task EmptyDsAnswerWhoseParentZoneCantBeFound_IsIndeterminate()
+    {
+        var network = WithUnsignedChild().SignAll();
+        network.Silent.Add((DnsName.Parse("example.test"), RrType.SOA));
+        AnswerWith(network, "sub.example.test", [], RrType.DS);
+
+        var result = await Validate(network, "plain.sub.example.test");
+
+        Assert.True(result.Status == DnssecStatus.Indeterminate, $"{result.Status}: {result.Reason}");
+    }
+
+    /// <summary>
+    /// Verifies that a name with only unsigned delegations below it is insecure, not bogus, in a zone with opt-out: such
+    /// a name has no NSEC3 record of its own there. Without opt-out it has one, which proves the answer.
+    /// </summary>
+    [Theory]
+    [InlineData(true, DnssecStatus.Insecure)]
+    [InlineData(false, DnssecStatus.Secure)]
+    public async Task EmptyNonTerminalAboveAnUnsignedDelegation_DependsOnOptOut(bool optOut, DnssecStatus expected)
+    {
+        var network = TestDnssecNetwork.Standard(TestDenialKind.Nsec3);
+        network.Zone("test").OptOut = optOut;
+        network.Add(new TestSignedZone("shop.co.test"));
+
+        var result = await Validate(network.SignAll(), "co.test");
+
+        Assert.True(result.Status == expected, $"{result.Status}: {result.Reason}");
+    }
+
+    /// <summary>
+    /// Verifies that a proof of no DS records only makes a zone unsigned when it shows a delegation (RFC 6840 §4.4): for
+    /// any other name of the signed zone, unsigned records are forged or come from a zone nobody delegated.
+    /// </summary>
+    [Theory]
+    [InlineData(TestDenialKind.Nsec)]
+    [InlineData(TestDenialKind.Nsec3)]
+    public async Task NoDsAtANameThatIsntDelegated_IsBogus(TestDenialKind kind)
+    {
+        var network = TestDnssecNetwork.Standard(kind);
+        network.SignAll();
+        var stray = new TestSignedZone("www.example.test").Add("@ 300 IN A 203.0.113.66");
+        stray.Sign([]);
+        network.Zones.Add(stray);
+
+        var result = await Validate(network, "www.example.test");
+
+        Assert.True(result.Status == DnssecStatus.Bogus, $"{result.Status}: {result.Reason}");
+        Assert.Contains("delegat", result.Reason);
+    }
+
+    /// <summary>
+    /// Verifies that asking for the DS records of a name that isn't a delegation is still a proven negative answer.
+    /// </summary>
+    [Theory]
+    [InlineData(TestDenialKind.Nsec)]
+    [InlineData(TestDenialKind.Nsec3)]
+    public async Task DsQueryForANameThatIsntDelegated_IsSecure(TestDenialKind kind)
+    {
+        var result = await Validate(TestDnssecNetwork.Standard(kind).SignAll(), "www.example.test", RrType.DS);
+
+        Assert.True(result.Status == DnssecStatus.Secure, $"{result.Status}: {result.Reason}");
+    }
+
+    /// <summary>
+    /// Verifies that a SHA-1 DS is ignored next to a SHA-256 one that matches no key (RFC 4509 §3), and that the reason
+    /// says so.
+    /// </summary>
+    [Fact]
+    public async Task Sha1Ds_IsIgnored_WhenTheSha256DsMatchesNoKey()
+    {
+        var network = TestDnssecNetwork.Standard();
+        AddDs(network.Zone("example.test"), rdata => rdata[^1] ^= 0xFF);
+
+        var result = await Validate(network.SignAll(), "www.example.test");
+
+        Assert.True(result.Status == DnssecStatus.Bogus, $"{result.Status}: {result.Reason}");
+        Assert.Contains("SHA-1", result.Reason);
+        Assert.DoesNotContain(result.Findings, f => f.Code == FindingCode.DnssecStaleDs);
+    }
+
+    /// <summary>
+    /// Verifies that a SHA-1 DS still counts next to a SHA-256 one for an algorithm validators don't support.
+    /// </summary>
+    [Fact]
+    public async Task Sha1Ds_IsUsed_WhenTheSha256DsHasAnUnsupportedAlgorithm()
+    {
+        var network = TestDnssecNetwork.Standard();
+        AddDs(network.Zone("example.test"), rdata => rdata[2] = 200);
+
+        var result = await Validate(network.SignAll(), "www.example.test");
+
+        Assert.True(result.Status == DnssecStatus.Secure, $"{result.Status}: {result.Reason}");
+    }
+
+    /// <summary>
+    /// Gives <paramref name="zone"/> a SHA-1 DS that matches its key, and a SHA-256 one changed by
+    /// <paramref name="change"/>.
+    /// </summary>
+    private static void AddDs(TestSignedZone zone, Action<byte[]> change)
+    {
+        zone.DsDigestTypes = [1];
+        var rdata = zone.Keys.First(k => k.IsKsk).Ds(zone.Apex).Rdata.ToArray();
+        change(rdata);
+        zone.ExtraDs.Add(new WireRecord(zone.Apex, RrType.DS, 1, 3600, rdata));
     }
 }

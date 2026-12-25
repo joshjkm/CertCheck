@@ -1,3 +1,4 @@
+using System.Formats.Asn1;
 using System.Security.Cryptography;
 using CertCheck.Core.Tests.Infrastructure;
 
@@ -62,6 +63,90 @@ public class PrivateKeyTests
         Assert.False(missing.PassphraseWasSupplied);
         Assert.True(wrong.PassphraseWasSupplied);
         Assert.True(leaf.MatchesPrivateKey(key));
+    }
+
+    /// <summary>
+    /// Verifies that a key encrypted with a cipher OpenSSL doesn't have (old, such as DES and RC2, or unknown) is reported
+    /// as such, not as a wrong passphrase.
+    /// </summary>
+    [Theory]
+    [InlineData("1.2.840.113549.1.5.3")] // pbeWithMD5AndDES-CBC
+    [InlineData("1.2.840.113549.1.12.1.6")] // pbeWithSHA1And40BitRC2-CBC
+    [InlineData("1.2.3.4.5")]
+    public void EncryptedPkcs8_UnsupportedCipher_IsNotCalledAWrongPassphrase(string scheme)
+    {
+        var writer = new AsnWriter(AsnEncodingRules.DER);
+        using (writer.PushSequence())
+        {
+            using (writer.PushSequence())
+            {
+                writer.WriteObjectIdentifier(scheme);
+                using (writer.PushSequence())
+                {
+                    writer.WriteOctetString(new byte[8]);
+                    writer.WriteInteger(2048);
+                }
+            }
+
+            writer.WriteOctetString(new byte[64]);
+        }
+
+        AssertUnsupportedCipher(PemEncoding.WriteString("ENCRYPTED PRIVATE KEY", writer.Encode()));
+    }
+
+    /// <summary>
+    /// Verifies that a traditional key encrypted with an old or unknown cipher is reported as such, not as a wrong
+    /// passphrase.
+    /// </summary>
+    [Theory]
+    [InlineData("DES-CBC,0011223344556677")]
+    [InlineData("NO-SUCH-CIPHER,0011223344556677")]
+    public void EncryptedTraditionalKey_UnsupportedCipher_IsNotCalledAWrongPassphrase(string dekInfo) =>
+        AssertUnsupportedCipher($"-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: {dekInfo}\n\n" +
+                                $"{Convert.ToBase64String(new byte[48])}\n-----END RSA PRIVATE KEY-----\n");
+
+    /// <summary>
+    /// Verifies that a traditional key with a supported cipher that the passphrase doesn't decrypt is still reported as a
+    /// wrong passphrase.
+    /// </summary>
+    [Fact]
+    public void EncryptedTraditionalKey_WrongPassphrase_IsReportedAsWrong()
+    {
+        var pem = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00112233445566770011223344556677\n\n" +
+                  $"{Convert.ToBase64String(new byte[48])}\n-----END RSA PRIVATE KEY-----\n";
+
+        Assert.True(Assert.Throws<PassphraseRequiredException>(() => OsslPrivateKey.FromPem(pem, "secret")).PassphraseWasSupplied);
+    }
+
+    /// <summary>Asserts that reading the key with a passphrase says its cipher isn't supported and how to convert it.</summary>
+    private static void AssertUnsupportedCipher(string pem)
+    {
+        var error = Assert.Throws<FormatException>(() => OsslPrivateKey.FromPem(pem, "secret"));
+        Assert.Contains("encrypted with a cipher", error.Message);
+        Assert.Contains("openssl pkcs8", error.Message);
+
+        using var input = InputParser.Parse(null, null, pem, "secret");
+        Assert.False(input.PassphraseRequired);
+        Assert.True(input.KeyIsEncrypted);
+        var finding = Assert.Single(input.Findings);
+        Assert.Equal(FindingCode.InputParseError, finding.Code);
+        Assert.Contains("encrypted with a cipher", finding.Detail);
+    }
+
+    /// <summary>
+    /// Verifies that every wrong passphrase is reported as one, also when the garbage it decrypts to has valid padding (about
+    /// 1 in 256), so OpenSSL fails later with another error.
+    /// </summary>
+    [Fact]
+    public void EncryptedPkcs8_AnyWrongPassphrase_IsReportedAsWrong()
+    {
+        var pem = ((ECDsa)Pki.OtherLeaf.Key).ExportEncryptedPkcs8PrivateKeyPem("right",
+            new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 1));
+
+        for (var i = 0; i < 2000; i++)
+        {
+            Assert.Throws<PassphraseRequiredException>(() => OsslPrivateKey.FromPem(pem, $"wrong {i}"));
+        }
     }
 
     /// <summary>

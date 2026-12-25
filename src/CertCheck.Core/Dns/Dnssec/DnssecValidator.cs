@@ -42,8 +42,11 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
     /// <param name="message">Why the check was stopped.</param>
     private sealed class LimitException(string message) : Exception(message);
 
-    /// <summary>The most CNAME or DNAME steps followed in an answer.</summary>
-    private const int MaxChainSteps = 16;
+    /// <summary>
+    /// The most CNAME or DNAME steps followed in an answer. A source that follows aliases itself must go as far: an answer
+    /// that ends earlier looks like one without its proof.
+    /// </summary>
+    internal const int MaxChainSteps = 16;
 
     /// <summary>The state of one check: caches and counters.</summary>
     /// <param name="source">Where the data comes from.</param>
@@ -63,7 +66,7 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
         /// <summary>The check of each zone visited, by zone name: each zone is checked once.</summary>
         private readonly ConcurrentDictionary<DnsName, Lazy<Task<ZoneLink>>> _zones = new();
         /// <summary>The zone that holds each name looked up.</summary>
-        private readonly ConcurrentDictionary<DnsName, Lazy<Task<DnsName>>> _zoneOf = new();
+        private readonly ConcurrentDictionary<DnsName, Lazy<Task<HoldingZone>>> _zoneOf = new();
         private int _queryCount;
 
         /// <summary>Gets the token that cancels the check's queries.</summary>
@@ -171,8 +174,8 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
 
             if (response.Rcode is not (0 or 3))
             {
-                var failure = response.Rcode == 2
-                    ? $"the DNS server {source.Description} answered SERVFAIL even with checking disabled (CD): it can't get an answer from the zone's servers, or doesn't honor CD"
+                var failure = response.Error is { } error ? error
+                    : response.Rcode == 2 ? $"the DNS server {source.Description} answered SERVFAIL even with checking disabled (CD): it can't get an answer from the zone's servers, or doesn't honor CD"
                     : $"the DNS server {source.Description} answered {response.StatusText}";
                 return Indeterminate(name, type, response, failure, response.Rcode);
             }
@@ -353,8 +356,16 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             var sigs = Signatures(response.Answer, owner, type);
             if (sigs.Count == 0)
             {
-                var zoneName = await ZoneOfAsync(owner).ConfigureAwait(false);
+                var holder = await ZoneOfAsync(owner).ConfigureAwait(false);
+                var zoneName = holder.Name;
                 var zone = await ZoneAsync(zoneName).ConfigureAwait(false);
+                if (zone.Status == DnssecStatus.Secure && holder.Failure is { } failure)
+                {
+                    return new RrsetResult(owner, type, rrset, [], zoneName, DnssecStatus.Indeterminate,
+                        $"the {what} records have no signature (RRSIG), and whether they are in an unsigned zone isn't known: {LookupFailure(failure)}")
+                    { FailedQueryRcode = failure.Rcode };
+                }
+
                 return zone.Status == DnssecStatus.Secure
                     ? new RrsetResult(owner, type, rrset, [], zoneName, DnssecStatus.Bogus,
                         $"the {what} records have no signature (RRSIG), but their zone {zoneName} is signed: the zone's servers don't serve signatures for them, or the zone isn't fully signed")
@@ -416,12 +427,25 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             var what = nameError ? $"the name {name} doesn't exist (NXDOMAIN)" : $"the name {name} has no {RrType.Name(type)} records";
             var signerCandidates = authority.Where(r => r.Type == RrType.RRSIG).Select(r => TryParse(r.AsRrsig)?.Signer).OfType<DnsName>().Where(name.IsAtOrBelow);
             var soaOwner = authority.FirstOrDefault(r => r.Type == RrType.SOA && name.IsAtOrBelow(r.Owner))?.Owner;
-            var zoneName = signerCandidates.OrderByDescending(s => s.LabelCount).FirstOrDefault() ?? soaOwner ?? await ZoneOfAsync(name).ConfigureAwait(false);
+
+            // The closest zone gave the answer. A signer above the SOA's zone belongs to an alias that led here: the proof
+            // that a wildcard CNAME applied is in the same section.
+            var holder = signerCandidates.Append(soaOwner).OfType<DnsName>().OrderByDescending(z => z.LabelCount).FirstOrDefault() is { } closest
+                ? new HoldingZone(closest, null)
+                : await ZoneOfAsync(name).ConfigureAwait(false);
+            var zoneName = holder.Name;
             var zone = await ZoneAsync(zoneName).ConfigureAwait(false);
             var records = authority.Where(r => r.Type is RrType.NSEC or RrType.NSEC3 or RrType.SOA or RrType.RRSIG).ToList();
             if (zone.Status != DnssecStatus.Secure)
             {
                 return new DenialInfo(name, type, nameError, zoneName, records, [], null, zone.Status, ZoneReason(zone)) { FailedQueryRcode = zone.FailedQueryRcode };
+            }
+
+            if (holder.Failure is { } failure)
+            {
+                return new DenialInfo(name, type, nameError, zoneName, records, [], null, DnssecStatus.Indeterminate,
+                    $"{Capitalize(what)}, but the answer has no signed proof, and whether the name is in an unsigned zone isn't known: {LookupFailure(failure)}")
+                { FailedQueryRcode = failure.Rcode };
             }
 
             var signatures = new List<SignatureInfo>();
@@ -460,7 +484,8 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
 
         /// <summary>
         /// Returns the NSEC and NSEC3 records of a section whose signatures verify with the zone's keys, and adds the
-        /// signatures checked to <paramref name="signatures"/>.
+        /// signatures checked to <paramref name="signatures"/>. Records expanded from a wildcard don't count: they describe
+        /// the wildcard, not the name they are shown at (RFC 4035 §5.4), so replaying them could deny a name that exists.
         /// </summary>
         private Task<List<WireRecord>> VerifiedDenialRecordsAsync(IReadOnlyList<WireRecord> section, ZoneLink zone, List<SignatureInfo>? signatures = null)
         {
@@ -468,7 +493,9 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             foreach (var rrset in section.Where(r => r.Type is RrType.NSEC or RrType.NSEC3).GroupBy(r => (r.Owner, r.Type)))
             {
                 var records = rrset.ToList();
-                var infos = Check(Signatures(section, rrset.Key.Owner, rrset.Key.Type), records, zone.ValidKeys);
+                var ownerLabels = rrset.Key.Owner.LabelCount - (rrset.Key.Owner.IsWildcard ? 1 : 0);
+                var infos = Check(Signatures(section, rrset.Key.Owner, rrset.Key.Type), records, zone.ValidKeys)
+                    .Select(i => i.State == SignatureState.Valid && i.Data.Labels != ownerLabels ? i with { State = SignatureState.Mismatch } : i).ToList();
                 signatures?.AddRange(infos);
                 if (infos.Any(i => i.State == SignatureState.Valid))
                 {
@@ -481,39 +508,64 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
 
         // ---- Zones ----
 
+        /// <summary>The zone that holds a name.</summary>
+        /// <param name="Name">The zone's name.</param>
+        /// <param name="Failure">
+        /// The query that failed, when the zone is only the closest one known: the name may be in a zone below it.
+        /// </param>
+        private sealed record HoldingZone(DnsName Name, WireResponse? Failure);
+
+        /// <summary>Says which query for the zone that holds a name failed, and how.</summary>
+        private static string LookupFailure(WireResponse failure) => $"the SOA query for {failure.Query.Name} failed ({failure.StatusText})";
+
         /// <summary>
         /// Returns the zone that holds <paramref name="name"/> (from the SOA a resolver returns for it), looked up once
         /// per name.
         /// </summary>
-        private Task<DnsName> ZoneOfAsync(DnsName name) =>
-            _zoneOf.GetOrAdd(name, n => new Lazy<Task<DnsName>>(() => FindZoneAsync(n))).Value;
+        private Task<HoldingZone> ZoneOfAsync(DnsName name) =>
+            _zoneOf.GetOrAdd(name, n => new Lazy<Task<HoldingZone>>(() => FindZoneAsync(n))).Value;
 
         /// <summary>
         /// Finds the zone that holds a name: the name itself when it has an SOA, else the owner of the SOA in the
-        /// answer, else the signer of the answer's signatures, else the zone that holds the parent name.
+        /// answer, else the signer of the answer's signatures, else the zone that holds the parent name. For an alias, only
+        /// the signature over its CNAME counts: the rest of the answer is about the target, which can be in another zone.
+        /// When the query fails, the parent name's zone is only a guess, and the result says so.
         /// </summary>
-        private async Task<DnsName> FindZoneAsync(DnsName name)
+        private async Task<HoldingZone> FindZoneAsync(DnsName name)
         {
             if (name.IsRoot)
             {
-                return DnsName.Root;
+                return new HoldingZone(DnsName.Root, null);
             }
 
             var response = await QueryAsync(name, RrType.SOA).ConfigureAwait(false);
             if (response.Answer.Any(r => r.Type == RrType.SOA && r.Owner == name))
             {
-                return name;
+                return new HoldingZone(name, null);
+            }
+
+            if (response.Answer.Any(r => r.Type == RrType.CNAME && r.Owner == name))
+            {
+                var aliasSigner = Signatures(response.Answer, name, RrType.CNAME).Select(r => r.AsRrsig().Signer)
+                    .Where(name.IsAtOrBelow).OrderByDescending(s => s.LabelCount).FirstOrDefault();
+                return aliasSigner is not null ? new HoldingZone(aliasSigner, null) : await ZoneOfAsync(name.Parent).ConfigureAwait(false);
             }
 
             var soa = response.Authority.FirstOrDefault(r => r.Type == RrType.SOA && name.IsAtOrBelow(r.Owner));
             if (soa is not null)
             {
-                return soa.Owner;
+                return new HoldingZone(soa.Owner, null);
             }
 
             var signer = response.Answer.Concat(response.Authority).Where(r => r.Type == RrType.RRSIG)
                 .Select(r => TryParse(r.AsRrsig)?.Signer).OfType<DnsName>().Where(name.IsAtOrBelow).OrderByDescending(s => s.LabelCount).FirstOrDefault();
-            return signer ?? await ZoneOfAsync(name.Parent).ConfigureAwait(false);
+            if (signer is not null)
+            {
+                return new HoldingZone(signer, null);
+            }
+
+            var parent = await ZoneOfAsync(name.Parent).ConfigureAwait(false);
+            return response.Rcode is 0 or 3 ? parent : parent with { Failure = response };
         }
 
         /// <summary>
@@ -605,35 +657,51 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
 
         /// <summary>
         /// Checks a zone below the root: its DS records in the secure parent (signed with the parent's validated keys),
-        /// a DNSKEY that a supported DS matches, and that key's signature over the DNSKEY set.
+        /// a DNSKEY that a supported DS matches, and that key's signature over the DNSKEY set. SHA-1 DS records are ignored
+        /// next to supported ones with a stronger digest, as validators do (RFC 4509 §3).
         /// </summary>
         private async Task<ZoneLink> ChildZoneAsync(DnsName zone)
         {
             var response = await QueryAsync(zone, RrType.DS).ConfigureAwait(false);
-            if (!response.Responded)
+            if (!response.Responded || response.Rcode is not (0 or 3))
             {
-                return Link(zone, DnssecStatus.Indeterminate, $"no answer for the DS records of {zone}: {response.Error}") with { FailedQueryRcode = -1 };
-            }
+                // Below an unsigned zone the DS records don't matter: nothing could make this zone secure.
+                var above = await ZoneAsync((await ZoneOfAsync(zone.Parent).ConfigureAwait(false)).Name).ConfigureAwait(false);
+                if (above.Status == DnssecStatus.Insecure)
+                {
+                    return await BelowInsecureAsync(zone, above).ConfigureAwait(false);
+                }
 
-            if (response.Rcode is not (0 or 3))
-            {
-                return Link(zone, DnssecStatus.Indeterminate, $"the DS query for {zone} failed: {response.StatusText}") with { FailedQueryRcode = response.Rcode };
+                return Link(zone, DnssecStatus.Indeterminate, response.Responded
+                    ? $"the DS query for {zone} failed: {response.StatusText}"
+                    : $"no answer for the DS records of {zone}: {response.Error}") with { FailedQueryRcode = response.Rcode };
             }
 
             var ds = response.Answer.Where(r => r.Type == RrType.DS && r.Owner == zone).ToList();
-            var parentName = ParentOf(zone, response) ?? await ZoneOfAsync(zone.Parent).ConfigureAwait(false);
+            var holder = ParentOf(zone, response) is { } named ? new HoldingZone(named, null) : await ZoneOfAsync(zone.Parent).ConfigureAwait(false);
+            var parentName = holder.Name;
             if (!zone.IsBelow(parentName))
             {
                 return Link(zone, DnssecStatus.Indeterminate, $"the DS answer for {zone} didn't come from its parent zone");
             }
 
             var parent = await ZoneAsync(parentName).ConfigureAwait(false);
+            if (parent.Status == DnssecStatus.Insecure)
+            {
+                return await BelowInsecureAsync(zone, parent).ConfigureAwait(false);
+            }
+
             if (parent.Status != DnssecStatus.Secure)
             {
                 // Nothing above is secure: this zone's own signatures can't be trusted, whatever they are.
                 var keysAnyway = await KeysOfAsync(zone).ConfigureAwait(false);
-                return Link(zone, parent.Status, parent.Status == DnssecStatus.Insecure ? $"the zone {zone} is below the unsigned zone {UnsignedTop(parent)}" : ZoneReason(parent))
-                    with { Parent = parentName, Keys = Keys(keysAnyway, [], []), FailedQueryRcode = parent.FailedQueryRcode };
+                return Link(zone, parent.Status, ZoneReason(parent)) with { Parent = parentName, Keys = Keys(keysAnyway, [], []), FailedQueryRcode = parent.FailedQueryRcode };
+            }
+
+            if (holder.Failure is { } failure)
+            {
+                return Link(zone, DnssecStatus.Indeterminate, $"the DS answer for {zone} isn't signed, and its parent zone isn't known: {LookupFailure(failure)}")
+                    with { Parent = parentName, FailedQueryRcode = failure.Rcode };
             }
 
             if (ds.Count == 0)
@@ -687,7 +755,8 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
                 };
             }
 
-            var matched = keys.Where(k => dsInfos.Any(d => d.Supported && d.MatchedKeyTag is not null && MatchesDs(d.Data, zone, k))).ToHashSet();
+            var usable = UsableDs(dsInfos);
+            var matched = keys.Where(k => usable.Any(d => d.MatchedKeyTag is not null && MatchesDs(d.Data, zone, k))).ToHashSet();
             var keySigs = Check(Signatures(keyResponse.Answer, zone, RrType.DNSKEY), keys, matched.ToList());
             var keyInfos = Keys(keys, matched, keySigs);
             baseLink = baseLink with { Keys = keyInfos, KeySignatures = keySigs };
@@ -695,6 +764,15 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             {
                 var dsTags = string.Join(", ", dsInfos.Select(d => d.Data.KeyTag.ToString(CultureInfo.InvariantCulture)).Distinct());
                 var keyTags = string.Join(", ", keyInfos.Select(k => $"{k.Data.KeyTag.ToString(CultureInfo.InvariantCulture)} ({k.Role})"));
+                if (dsInfos.Any(d => d.Supported && d.MatchedKeyTag is not null))
+                {
+                    return baseLink with
+                    {
+                        Reason = $"only a SHA-1 DS record of {zone} in {parentName} matches a DNSKEY, and validators ignore SHA-1 when there is a DS with a stronger digest (RFC 4509) " +
+                                 $"(DS key tags {dsTags}; DNSKEY key tags {keyTags}): replace the SHA-256 or SHA-384 DS at the registrar with one for the current key",
+                    };
+                }
+
                 return baseLink with
                 {
                     Reason = $"no DNSKEY of {zone} matches its DS records in {parentName} (DS key tags {dsTags}; DNSKEY key tags {keyTags}). " +
@@ -720,7 +798,7 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
 
             var validKeySigs = keySigs.Where(s => s.State == SignatureState.Valid).ToList();
             SignatureHygiene(validKeySigs, keys.Min(k => k.Ttl), $"the DNSKEY set of {zone}", findings);
-            var dsAlgorithms = dsInfos.Where(d => d.Supported && d.MatchedKeyTag is not null).Select(d => d.Data.Algorithm).Distinct();
+            var dsAlgorithms = usable.Where(d => d.MatchedKeyTag is not null).Select(d => d.Data.Algorithm).Distinct();
             var missing = dsAlgorithms.Except(validKeySigs.Select(s => s.Data.Algorithm)).ToList();
             if (missing.Count > 0)
             {
@@ -737,8 +815,27 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             };
         }
 
+        /// <summary>Returns the link of a zone below an unsigned one: insecure, whatever its own signatures are.</summary>
+        private async Task<ZoneLink> BelowInsecureAsync(DnsName zone, ZoneLink parent)
+        {
+            var keys = await KeysOfAsync(zone).ConfigureAwait(false);
+            return Link(zone, DnssecStatus.Insecure, $"the zone {zone} is below the unsigned zone {UnsignedTop(parent)}") with { Parent = parent.Zone, Keys = Keys(keys, [], []) };
+        }
+
         /// <summary>
-        /// Checks a zone without DS records: the parent must prove that there are none (an unsigned delegation).
+        /// Returns the DS records validators use: the supported ones, without SHA-1 when another has a stronger digest (RFC
+        /// 4509 §3).
+        /// </summary>
+        private static List<DsInfo> UsableDs(List<DsInfo> ds)
+        {
+            var supported = ds.Where(d => d.Supported).ToList();
+            var strong = supported.Where(d => d.Data.DigestType != 1).ToList();
+            return strong.Count > 0 ? strong : supported;
+        }
+
+        /// <summary>
+        /// Checks a zone without DS records: the parent must prove that there are none, and that the zone is delegated or
+        /// may be (an NSEC3 opt-out range). A name that isn't delegated belongs to the parent, which signs its records.
         /// </summary>
         private async Task<ZoneLink> NoDsAsync(DnsName zone, ZoneLink parent, WireResponse response)
         {
@@ -751,6 +848,13 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             var link = Link(zone, DnssecStatus.Insecure, string.Empty, findings) with { Parent = parentName, DsSignatures = signatures, Keys = Keys(keys, [], []) };
             switch (proof.Outcome)
             {
+                case DenialOutcome.Proven when !proof.IsDelegation:
+                    return link with
+                    {
+                        Status = DnssecStatus.Bogus,
+                        Reason = $"{ParentText(parentName)} proves that {zone} isn't delegated (it has no NS records for it), so validators expect the records there to be signed by {parentName}. " +
+                                 $"If {zone} is meant to be a zone of its own, add its NS records to {parentName}",
+                    };
                 case DenialOutcome.Proven or DenialOutcome.OptOut:
                     if (link.Keys.Count > 0)
                     {
@@ -812,7 +916,7 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
         /// </summary>
         private async Task EnrichAsync(DnsName name)
         {
-            var zoneName = await ZoneOfAsync(name).ConfigureAwait(false);
+            var zoneName = (await ZoneOfAsync(name).ConfigureAwait(false)).Name;
             if (zoneName.IsRoot || !_zones.TryGetValue(zoneName, out var lazy))
             {
                 return;
@@ -987,7 +1091,7 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             }
 
             var unmatched = supported.Where(d => d.MatchedKeyTag is null).ToList();
-            if (unmatched.Count > 0 && supported.Any(d => d.MatchedKeyTag is not null))
+            if (unmatched.Count > 0 && UsableDs(ds).Any(d => d.MatchedKeyTag is not null))
             {
                 findings.Add(new Finding(Severity.Warning, FindingCode.DnssecStaleDs, $"{zone}: a DS record at {parent} matches no key",
                     $"DS {string.Join(", ", unmatched.Select(d => d.Data.KeyTag.ToString(CultureInfo.InvariantCulture)))} matches none of {zone}'s DNSKEY records (another DS does, so validation works). " +

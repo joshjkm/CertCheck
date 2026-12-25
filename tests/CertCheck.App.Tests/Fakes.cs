@@ -75,6 +75,25 @@ public sealed class FakeDownloader(Dictionary<string, byte[]>? responses = null)
 }
 
 /// <summary>
+/// <see cref="IAiaDownloader"/> fake that cancels just as the download completes: it answers with the content anyway, so
+/// only what runs after the download can notice the cancellation.
+/// </summary>
+/// <param name="content">The response body for every URL.</param>
+/// <param name="cancel">Cancels the download, as if the user pressed Cancel.</param>
+public sealed class CancelledAtTheEndDownloader(byte[] content, Action cancel) : IAiaDownloader
+{
+    /// <summary>Cancels, then returns the content.</summary>
+    /// <param name="uri">Not used.</param>
+    /// <param name="cancellationToken">Not used.</param>
+    /// <returns>The content.</returns>
+    public Task<byte[]> DownloadAsync(Uri uri, CancellationToken cancellationToken)
+    {
+        cancel();
+        return Task.FromResult(content);
+    }
+}
+
+/// <summary>
 /// <see cref="IAiaDownloader"/> fake whose downloads wait until <see cref="Release"/> is called and then answer like
 /// <see cref="FakeDownloader"/>, so a test can act while a download is in progress.
 /// </summary>

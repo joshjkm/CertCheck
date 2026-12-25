@@ -32,6 +32,8 @@ public sealed partial class ChainAnalyzer
         private OsslCertificate _current = null!;
         private MissingIssuer? _missing;
         private bool _complete;
+        /// <summary>Whether the chain has more issuers than <see cref="MaxDepth"/>, so it wasn't followed to its end.</summary>
+        private bool _tooLong;
         private bool _trusted;
 
         /// <summary>The supplied certificates that aren't in the chain.</summary>
@@ -46,6 +48,8 @@ public sealed partial class ChainAnalyzer
         private bool _outOfOrder;
         private bool? _rootInPublicList;
         private bool _rootDistrusted;
+        /// <summary>Whether a certificate below the root is explicitly distrusted, so the chain isn't trusted.</summary>
+        private bool _certificateDistrusted;
 
         private ITrustStore TrustStore => analyzer.TrustStore;
 
@@ -101,7 +105,7 @@ public sealed partial class ChainAnalyzer
                 KeyMatch = _keyMatch,
                 Findings = _findings,
                 IsComplete = _complete,
-                IsTrusted = _trusted,
+                IsTrusted = _trusted && !_certificateDistrusted,
                 IsOutOfOrder = _outOfOrder,
                 OpenSslVerifyResult = verifyText,
                 OpenSslVerified = verified,
@@ -176,6 +180,16 @@ public sealed partial class ChainAnalyzer
                 {
                     return;
                 }
+            }
+
+            // The last issuer followed can still be the root, which ends the chain.
+            if (_current.Info.IsSelfSigned)
+            {
+                AddIssuer();
+            }
+            else
+            {
+                _tooLong = true;
             }
         }
 
@@ -417,6 +431,12 @@ public sealed partial class ChainAnalyzer
         private void ReportExtra(Supplied extra, List<IReadOnlyList<OsslCertificate>> clientChains)
         {
             var info = extra.Certificate.Info;
+            if (_tooLong && info.IsCertificateAuthority)
+            {
+                // Probably part of the chain above where it was followed to, which is reported as too long.
+                return;
+            }
+
             var alternateOf = _path.FirstOrDefault(p => p.Certificate.Info.Subject == info.Subject);
             if (_serverSent && info.IsSelfSigned && alternateOf is { Index: { } usedAt } && extra.Index < usedAt && !alternateOf.Certificate.Info.IsSelfSigned)
             {
@@ -486,6 +506,7 @@ public sealed partial class ChainAnalyzer
                 ? _publicRoots?.ContainsEquivalent(Last.Certificate)
                 : null;
             _rootDistrusted = _complete && !_trusted && TrustStore.IsDistrusted(Last.Certificate);
+            ReportDistrusted();
             if (_path.Count == 1 && _leaf.Info.IsSelfSigned)
             {
                 _findings.Add(new Finding(_trusted ? Severity.Info : _serverSent || _rootDistrusted ? Severity.Error : Severity.Warning, FindingCode.SelfSignedLeaf, "Self-signed certificate",
@@ -509,6 +530,13 @@ public sealed partial class ChainAnalyzer
                     : new Finding(Severity.Error, FindingCode.MissingIntermediate, $"Missing intermediate certificate: {name}",
                         $"'{_current.Info.DisplayName}' was issued by '{_missing.IssuerName}', which was not supplied and is not a trusted root on this computer." + where));
             }
+            else if (_tooLong)
+            {
+                _findings.Add(new Finding(Severity.Error, FindingCode.ChainTooLong, $"Chain is too long: more than {MaxDepth} issuers",
+                    $"CertCheck follows a chain for up to {MaxDepth} issuers and stopped at '{_current.Info.DisplayName}', issued by " +
+                    $"'{_current.Info.IssuerDisplayName}', so it did not check whether the chain reaches a trusted root. Some clients " +
+                    "also refuse chains this long. Public CAs use one or two intermediates.", _current.Sha256Fingerprint));
+            }
             else if (_complete)
             {
                 if (Last.Source == CertificateSource.Provided && _path.Count > 1)
@@ -529,6 +557,30 @@ public sealed partial class ChainAnalyzer
             }
         }
 
+        /// <summary>
+        /// Reports the server certificate and intermediates this computer explicitly distrusts: it rejects the chain, even
+        /// one that ends at a trusted root. A distrusted root is reported with the root.
+        /// </summary>
+        private void ReportDistrusted()
+        {
+            foreach (var entry in _path.Where(p => TrustStore.IsDistrusted(p.Certificate)))
+            {
+                if (_rootDistrusted && ReferenceEquals(entry.Certificate, Last.Certificate))
+                {
+                    continue;
+                }
+
+                _certificateDistrusted = true;
+                var name = entry.Certificate.Info.DisplayName;
+                AddElementFinding(_elementFindings, entry.Certificate, new Finding(Severity.Error, FindingCode.CertificateDistrusted,
+                    $"Certificate explicitly distrusted on this computer: {name}",
+                    $"'{name}' is in this computer's Disallowed (explicitly distrusted) certificate store, so this computer rejects the chain. " +
+                    "A certificate is distrusted on purpose (by Microsoft or an administrator), e.g. because its key was compromised: " +
+                    (ReferenceEquals(entry.Certificate, _leaf) ? "replace it with a new certificate." : "use a certificate from another CA."),
+                    entry.Certificate.Sha256Fingerprint));
+            }
+        }
+
         /// <summary>Reports the root a complete chain ends at, and whether clients trust it.</summary>
         private void ReportRoot()
         {
@@ -536,10 +588,14 @@ public sealed partial class ChainAnalyzer
             var rootFingerprint = Last.Certificate.Sha256Fingerprint;
             if (_trusted)
             {
-                _findings.Add(new Finding(Severity.Ok, FindingCode.RootTrusted, $"Chains to trusted root: {rootName}",
-                    $"The root CA is in the {TrustStore.Description}." +
-                    (_rootInPublicList == true ? $" It is also in {_publicRoots!.Description}, which Firefox, curl and most Linux systems use." : string.Empty),
-                    rootFingerprint));
+                if (!_certificateDistrusted)
+                {
+                    _findings.Add(new Finding(Severity.Ok, FindingCode.RootTrusted, $"Chains to trusted root: {rootName}",
+                        $"The root CA is in the {TrustStore.Description}." +
+                        (_rootInPublicList == true ? $" It is also in {_publicRoots!.Description}, which Firefox, curl and most Linux systems use." : string.Empty),
+                        rootFingerprint));
+                }
+
                 if (_rootInPublicList == false && _includedCrossSigned is { RootInPublicList: true, Root: { } crossRoot })
                 {
                     var copy = _includedCrossSigned.Members[0].Certificate.Info;

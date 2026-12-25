@@ -649,6 +649,10 @@ public sealed partial class VerifyViewModel : ViewModelBase
         {
             reason = "The chain is incomplete. Fetch or paste the missing intermediate first.";
         }
+        else if (analysis.Findings.Any(f => f.Code == FindingCode.ChainTooLong))
+        {
+            reason = "The chain is too long to follow to its root, so exports would be incomplete.";
+        }
         else if (analysis.Findings.Any(f => f.Code is FindingCode.WrongIssuerCertificate or FindingCode.KeyInconsistent))
         {
             reason = "Resolve the errors above (wrong intermediate or corrupted key) first.";
@@ -698,6 +702,8 @@ public sealed partial class VerifyViewModel : ViewModelBase
         FetchStatus = null;
         InputSummary = "Nothing supplied yet";
         ExportBlockedReason = "Paste the certificate and private key first.";
+        CanIncludeRoot = false;
+        IncludeRoot = false;
         IncludeRootText = DefaultIncludeRootText;
         OnPropertyChanged(nameof(HasCrossSigned));
         OnPropertyChanged(nameof(HasUnused));
@@ -890,6 +896,9 @@ public sealed partial class VerifyViewModel : ViewModelBase
             {
                 return;
             }
+
+            // Cancel can come after the last step that notices it.
+            cancellationToken.ThrowIfCancellationRequested();
 
             if (pems.Count == 0 && reachedTrusted)
             {
@@ -1150,7 +1159,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
         }
 
         var analysis = new ChainAnalyzer(trustStore).Analyze(parsed.Certificates, parsed.PrivateKey);
-        if (analysis.KeyMatch is not { Matches: true } || analysis.Missing is not null)
+        if (analysis.KeyMatch is not { Matches: true } || analysis.Missing is not null || analysis.Findings.Any(f => f.Code == FindingCode.ChainTooLong))
         {
             throw new InvalidOperationException("The key and chain did not pass verification.");
         }

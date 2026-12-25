@@ -43,6 +43,8 @@ public enum FindingCode
     CrossSignedExtra,
     /// <summary>An issuer the chain needs was not supplied and is not a trusted root.</summary>
     MissingIntermediate,
+    /// <summary>The chain has more issuers than CertCheck follows, so its root was not reached.</summary>
+    ChainTooLong,
     /// <summary>A certificate with the issuer's name whose key didn't sign the certificate below it.</summary>
     WrongIssuerCertificate,
     /// <summary>A certificate's Authority Key Identifier doesn't match its issuer's Subject Key Identifier.</summary>
@@ -129,6 +131,10 @@ public enum FindingCode
     OcspStapleInvalid,
     /// <summary>The chain's root is explicitly distrusted (e.g. in the Windows Disallowed store).</summary>
     RootDistrusted,
+    /// <summary>
+    /// The server certificate or an intermediate is explicitly distrusted (e.g. in the Windows Disallowed store).
+    /// </summary>
+    CertificateDistrusted,
 
     // DNS lookup.
     /// <summary>The server returned records of the queried type.</summary>
@@ -185,6 +191,8 @@ public enum FindingCode
     SpfSyntaxError,
     /// <summary>The SPF record needs more DNS lookups than the 10 SPF allows.</summary>
     SpfTooManyLookups,
+    /// <summary>More than 2 of the SPF record's DNS lookups find nothing, the most SPF allows.</summary>
+    SpfTooManyVoidLookups,
     /// <summary>The SPF record ends with +all, which allows every server.</summary>
     SpfPermissiveAll,
     /// <summary>The SPF record ends with ?all, which gives no verdict.</summary>
@@ -333,6 +341,10 @@ public enum FindingCode
     HstsEnabled,
     /// <summary>The final page sends no Strict-Transport-Security header.</summary>
     HstsMissing,
+    /// <summary>The final page sends Strict-Transport-Security with max-age=0, which turns HSTS off.</summary>
+    HstsDisabled,
+    /// <summary>The final page's Strict-Transport-Security header has no usable max-age, so browsers ignore it.</summary>
+    HstsInvalid,
 
     // CAA.
     /// <summary>No CAA record restricts issuance for the names.</summary>
@@ -699,7 +711,10 @@ public sealed record ChainAnalysis
     /// </summary>
     public required bool IsComplete { get; init; }
 
-    /// <summary>Gets a value indicating whether the chain ends at a root trusted by this computer.</summary>
+    /// <summary>
+    /// Gets a value indicating whether the chain ends at a root trusted by this computer and none of its certificates is
+    /// explicitly distrusted.
+    /// </summary>
     public required bool IsTrusted { get; init; }
 
     /// <summary>

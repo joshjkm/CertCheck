@@ -31,6 +31,27 @@ public sealed class JsonSettingsStoreTests : IDisposable
         Assert.Equal(AppContext.BaseDirectory, StorageLocations.Current.DataFolders[0]);
     }
 
+    /// <summary>
+    /// Verifies that null lists, entries and theme in the file (e.g. edited by hand) become the defaults, so the pages that
+    /// read them still open.
+    /// </summary>
+    [Fact]
+    public void NullsInTheFile_BecomeDefaults()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(PortableFile)!);
+        File.WriteAllText(PortableFile, """
+            { "Theme": null, "RecentScanTargets": null, "ScanList": null, "RecentDnsServers": ["192.0.2.53", null], "Organization": "Kept" }
+            """);
+
+        var settings = new JsonSettingsStore(PortableFile, FallbackFile).Settings;
+
+        Assert.Equal("System", settings.Theme);
+        Assert.Empty(settings.RecentScanTargets);
+        Assert.Empty(settings.ScanList);
+        Assert.Equal(["192.0.2.53"], settings.RecentDnsServers);
+        Assert.Equal("Kept", settings.Organization);
+    }
+
     /// <summary>Verifies that settings saved to the portable file are read back unchanged.</summary>
     [Fact]
     public void Settings_RoundTripThroughThePortableFile()
@@ -108,6 +129,49 @@ public sealed class JsonSettingsStoreTests : IDisposable
 
         Assert.Equal(FallbackFile, store.Location);
         Assert.Equal("Dark", new JsonSettingsStore(PortableFile, FallbackFile).Settings.Theme);
+    }
+
+    /// <summary>
+    /// Verifies that settings saved to the fallback file, because the portable file can be read but not written, are
+    /// the ones loaded at the next start.
+    /// </summary>
+    [Fact]
+    public void ReadOnlyPortableFile_LoadsTheNewerSettingsFromTheFallback()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(PortableFile)!);
+        File.WriteAllText(PortableFile, """{ "Theme": "Light" }""");
+        File.SetLastWriteTimeUtc(PortableFile, DateTime.UtcNow.AddDays(-1));
+        File.SetAttributes(PortableFile, FileAttributes.ReadOnly);
+        try
+        {
+            var store = new JsonSettingsStore(PortableFile, FallbackFile);
+            Assert.Equal("Light", store.Settings.Theme);
+            store.Settings.Theme = "Dark";
+            store.Save();
+
+            Assert.Equal("Dark", new JsonSettingsStore(PortableFile, FallbackFile).Settings.Theme);
+        }
+        finally
+        {
+            File.SetAttributes(PortableFile, FileAttributes.Normal);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a writable portable file is used even when the per-user file, which every copy of CertCheck on
+    /// the computer shares, is newer.
+    /// </summary>
+    [Fact]
+    public void WritablePortableFile_IsUsedDespiteANewerFallback()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(PortableFile)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(FallbackFile)!);
+        File.WriteAllText(PortableFile, """{ "Theme": "Light" }""");
+        File.SetLastWriteTimeUtc(PortableFile, DateTime.UtcNow.AddDays(-1));
+        File.WriteAllText(FallbackFile, """{ "Theme": "Dark" }""");
+
+        Assert.Equal("Light", new JsonSettingsStore(PortableFile, FallbackFile).Settings.Theme);
+        Assert.Equal([PortableFile], Directory.GetFiles(Path.GetDirectoryName(PortableFile)!));
     }
 
     /// <summary>Verifies that settings inside a macOS app bundle are read but the bundle is never written.</summary>

@@ -210,6 +210,56 @@ public sealed class SubmissionTlsTests : IDisposable
     }
 
     /// <summary>
+    /// Verifies that a server that offers STARTTLS on port 587 and then fails the TLS handshake is a warning: the service
+    /// is there, but broken.
+    /// </summary>
+    [Fact]
+    public async Task StartTlsOfferedButHandshakeFails_Warns()
+    {
+        // Accepts STARTTLS, then answers the TLS handshake with plain text.
+        var broken = new TcpListener(IPAddress.Loopback, 0);
+        broken.Start();
+        ServerThread.Start("broken STARTTLS", () =>
+        {
+            // Ends when the listener is stopped, below.
+            while (true)
+            {
+                using var client = broken.AcceptTcpClient();
+                try
+                {
+                    using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream);
+                    stream.Write("220 mail.test ESMTP\r\n"u8);
+                    reader.ReadLine();
+                    stream.Write("250-mail.test\r\n250 STARTTLS\r\n"u8);
+                    reader.ReadLine();
+                    stream.Write("220 Ready to start TLS\r\n"u8);
+                    stream.ReadByte();
+                    stream.Write("454 TLS not available\r\n"u8);
+                }
+                catch (IOException)
+                {
+                    // The client gave up.
+                }
+            }
+        });
+
+        try
+        {
+            var port = ((IPEndPoint)broken.LocalEndpoint).Port;
+            var report = await Check(ClosedPort(), port, ClosedPort());
+
+            var finding = Assert.Single(Port(report, MailService.Submission).Hosts[0].Findings);
+            Assert.Equal((Severity.Warning, FindingCode.MailTlsHandshakeFailed), (finding.Severity, finding.Code));
+            Assert.StartsWith($"Port {port}:", finding.Title);
+        }
+        finally
+        {
+            broken.Stop();
+        }
+    }
+
+    /// <summary>
     /// Verifies that a port that accepts connections and closes them at once is reported, for information, as not
     /// usable.
     /// </summary>

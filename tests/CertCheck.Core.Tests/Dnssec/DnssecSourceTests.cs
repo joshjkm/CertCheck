@@ -287,6 +287,33 @@ public sealed class DnssecSourceTests
         Assert.Equal([RrType.CNAME, RrType.A], result.Answer.Select(a => a.Type));
     }
 
+    /// <summary>
+    /// Verifies that a chain of aliases across zones is followed as far as the validator goes: secure up to there, and
+    /// indeterminate, not bogus, when it is longer.
+    /// </summary>
+    [Theory]
+    [InlineData(12, DnssecStatus.Secure)]
+    [InlineData(15, DnssecStatus.Secure)]
+    [InlineData(20, DnssecStatus.Indeterminate)]
+    public async Task AuthoritativeSource_FollowsALongAliasChain(int aliases, DnssecStatus expected)
+    {
+        var network = TestDnssecNetwork.Standard();
+        network.Add(new TestSignedZone("other.test", TestKey.Ecdsa(true), TestKey.Ecdsa(false)));
+        string[] zones = ["example.test", "other.test"];
+        for (var i = 0; i < aliases; i++)
+        {
+            network.Zone(zones[i % 2]).Add($"c{i} 300 IN CNAME c{i + 1}.{zones[(i + 1) % 2]}.");
+        }
+
+        network.Zone(zones[aliases % 2]).Add($"c{aliases} 300 IN A 192.0.2.50");
+        network.SignAll();
+        using var servers = new TestAuthoritativeServers(network);
+
+        var result = await new DnssecValidator(servers.Source(), network.Anchors).ValidateAsync(DnsName.Parse("c0.example.test"), RrType.A, Now, Ct);
+
+        Assert.True(result.Status == expected, $"{result.Status}: {result.Reason}");
+    }
+
     /// <summary>Verifies that a wildcard CNAME is followed into another zone, keeping its proof.</summary>
     [Fact]
     public async Task AuthoritativeSource_FollowsAWildcardCnameIntoAnotherZone_KeepingItsProof()
@@ -303,6 +330,48 @@ public sealed class DnssecSourceTests
 
         Assert.True(result.Status == DnssecStatus.Secure, result.Reason);
         Assert.Equal([RrType.CNAME, RrType.A], result.Answer.Select(a => a.Type));
+    }
+
+    /// <summary>
+    /// Verifies that an alias whose target's name servers don't answer is indeterminate, not bogus, and that the reason
+    /// names the target.
+    /// </summary>
+    [Fact]
+    public async Task AuthoritativeSource_CnameTargetThatDoesntAnswer_IsIndeterminate()
+    {
+        var network = TestDnssecNetwork.Standard();
+        network.Zone("example.test").Add("alias 300 IN CNAME www.other.test.");
+        network.Add(new TestSignedZone("other.test")).Add("www 300 IN A 192.0.2.50");
+        using var servers = new TestAuthoritativeServers(network);
+        network.SignAll();
+        servers.Server("ns1.other.test").Silent = true;
+        var source = servers.Source(TimeSpan.FromMilliseconds(400));
+
+        var result = await new DnssecValidator(source, network.Anchors).ValidateAsync(DnsName.Parse("alias.example.test"), RrType.A, Now, Ct);
+
+        Assert.True(result.Status == DnssecStatus.Indeterminate, $"{result.Status}: {result.Reason}");
+        Assert.Contains("www.other.test", result.Reason);
+        Assert.True(source.Answered > 0);
+    }
+
+    /// <summary>
+    /// Verifies that a CNAME in an unsigned zone, asked for itself, is insecure even when its target's name servers don't
+    /// answer.
+    /// </summary>
+    [Fact]
+    public async Task AuthoritativeSource_CnameQuery_DoesntDependOnTheTarget()
+    {
+        var network = TestDnssecNetwork.Standard();
+        network.Add(new TestSignedZone("plain.test")).Add("alias 300 IN CNAME www.other.test.");
+        network.Add(new TestSignedZone("other.test")).Add("www 300 IN A 192.0.2.50");
+        using var servers = new TestAuthoritativeServers(network);
+        network.SignAll();
+        servers.Server("ns1.other.test").Silent = true;
+
+        var result = await new DnssecValidator(servers.Source(TimeSpan.FromMilliseconds(400)), network.Anchors)
+            .ValidateAsync(DnsName.Parse("alias.plain.test"), RrType.CNAME, Now, Ct);
+
+        Assert.True(result.Status == DnssecStatus.Insecure, $"{result.Status}: {result.Reason}");
     }
 
     /// <summary>

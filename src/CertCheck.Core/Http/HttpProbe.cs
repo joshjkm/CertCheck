@@ -51,8 +51,8 @@ public sealed record HttpProbeRequest
 public sealed record HttpTlsInfo(string? Protocol, string? Cipher, IReadOnlyList<CertificateInfo> ServedCertificates, ChainAnalysis? Analysis)
 {
     /// <summary>
-    /// Gets a value indicating whether the certificate has no errors for the host (trusted, valid, name matches, chain
-    /// complete).
+    /// Gets a value indicating whether the certificate has no errors for the host (valid, name matches, chain complete,
+    /// root trusted here or in Mozilla's list).
     /// </summary>
     public bool CertificateValid => Analysis is not null && Analysis.ErrorCount == 0;
 }
@@ -129,6 +129,9 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
 {
     /// <summary>The largest response head (status line and headers) accepted, in bytes.</summary>
     private const int MaxHeaderBytes = 64 * 1024;
+
+    /// <summary>UTF-8 that throws on invalid bytes instead of replacing them.</summary>
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>Gets the User-Agent header sent with every request, e.g. <c>CertCheck/1.0.42</c>.</summary>
     public static string UserAgent => ProductInfo.UserAgent;
@@ -259,7 +262,7 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
                 var message = ex.SocketErrorCode == SocketError.TimedOut ? $"Timed out waiting for {host} to respond." : $"The connection to {host} failed: {ex.Message}";
                 throw new HttpProbeException(message, tls, connectedTo, ex);
             }
-            catch (HttpProbeException ex) when (ex.Tls is null && tls is not null)
+            catch (HttpProbeException ex) when (ex.RemoteAddress is null)
             {
                 throw new HttpProbeException(ex.Message, tls, connectedTo, ex.InnerException);
             }
@@ -357,7 +360,7 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
     /// <exception cref="HttpProbeException">The status line is not an HTTP status line.</exception>
     private static (string Version, int Status, string Reason, List<KeyValuePair<string, string>> Headers) ParseHead(string head, Uri url)
     {
-        var lines = head.Split("\r\n");
+        var lines = head.Split('\n').Select(l => DecodeLine(l.EndsWith('\r') ? l[..^1] : l)).ToArray();
         var statusLine = lines[0].Split(' ', 3);
         if (statusLine.Length < 2 || !statusLine[0].StartsWith("HTTP/", StringComparison.Ordinal) ||
             !int.TryParse(statusLine[1], NumberStyles.None, CultureInfo.InvariantCulture, out var status) || status is < 100 or > 999)
@@ -377,6 +380,27 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
         }
 
         return (statusLine[0], status, statusLine.Length > 2 ? statusLine[2].Trim() : string.Empty, headers);
+    }
+
+    /// <summary>
+    /// Decodes a line of the head, read as Latin-1 (one character per byte), as UTF-8 when its bytes are valid UTF-8:
+    /// servers that send raw non-ASCII characters, e.g. in Location, nearly always send UTF-8, and browsers read it so.
+    /// </summary>
+    private static string DecodeLine(string line)
+    {
+        if (Ascii.IsValid(line))
+        {
+            return line;
+        }
+
+        try
+        {
+            return StrictUtf8.GetString(Encoding.Latin1.GetBytes(line));
+        }
+        catch (DecoderFallbackException)
+        {
+            return line;
+        }
     }
 
     /// <summary>The byte stream to the server: the plain socket for HTTP, the TLS session for HTTPS.</summary>
@@ -479,17 +503,18 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
 
         /// <summary>
         /// Reads the status line and headers, up to the blank line after them; returns null at the end of the stream.
+        /// Lines may end in a bare LF instead of CRLF (RFC 9112 §2.2), as some servers and scripts send them.
         /// </summary>
         /// <exception cref="HttpProbeException">The head is larger than <see cref="MaxHeaderBytes"/>.</exception>
         public string? ReadHead()
         {
             while (true)
             {
-                var index = Pending.IndexOf("\r\n\r\n"u8);
-                if (index >= 0)
+                var (length, end) = FindHeadEnd(Pending);
+                if (length >= 0)
                 {
-                    var head = Encoding.Latin1.GetString(Pending[..index]);
-                    _start += index + 4;
+                    var head = Encoding.Latin1.GetString(Pending[..length]);
+                    _start += end;
                     return head;
                 }
 
@@ -506,19 +531,31 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
         }
 
         /// <summary>
-        /// Reads one CRLF-terminated line; returns null at the end of the stream or when no line ends within
+        /// Finds the first blank line: returns the length of the head before it, without its last line ending, and the
+        /// position after it; -1 for both when there is none yet.
+        /// </summary>
+        private static (int Length, int End) FindHeadEnd(ReadOnlySpan<byte> data)
+        {
+            var bare = data.IndexOf("\n\n"u8);
+            var crlf = data.IndexOf("\n\r\n"u8);
+            var index = bare < 0 || (crlf >= 0 && crlf < bare) ? crlf : bare;
+            return index < 0 ? (-1, -1) : (index > 0 && data[index - 1] == '\r' ? index - 1 : index, index + (index == crlf ? 3 : 2));
+        }
+
+        /// <summary>
+        /// Reads one line, ending in CRLF or a bare LF; returns null at the end of the stream or when no line ends within
         /// <see cref="MaxHeaderBytes"/>.
         /// </summary>
         private string? ReadLine()
         {
             while (true)
             {
-                var index = Pending.IndexOf("\r\n"u8);
+                var index = Pending.IndexOf((byte)'\n');
                 if (index >= 0)
                 {
                     var line = Encoding.Latin1.GetString(Pending[..index]);
-                    _start += index + 2;
-                    return line;
+                    _start += index + 1;
+                    return line.EndsWith('\r') ? line[..^1] : line;
                 }
 
                 if (_end - _start > MaxHeaderBytes || !Fill())

@@ -19,17 +19,27 @@ public sealed record SpfTerm(string Raw, char Qualifier, string Name, string? Ar
     /// (<c>include=…</c>) is an unknown modifier, which receivers ignore (RFC 7208 §6).
     /// </summary>
     public bool CountsAsLookup => IsModifier ? Name == "redirect" : Name is "include" or "a" or "mx" or "ptr" or "exists";
+
+    /// <summary>
+    /// Gets a value indicating whether the term has a prefix length of 0 (<c>ip4:0.0.0.0/0</c>, <c>a//0</c>), which
+    /// matches every address of the family.
+    /// </summary>
+    public bool MatchesEveryAddress => !IsModifier && Name is "ip4" or "ip6" or "a" or "mx" &&
+        Raw.Split('/').Skip(1).Any(p => int.TryParse(p, NumberStyles.None, CultureInfo.InvariantCulture, out var length) && length == 0);
 }
 
 /// <summary>
 /// Checks a domain's SPF record (RFC 7208): finds it, checks its syntax, follows <c>include:</c> and <c>redirect=</c>
-/// to count DNS lookups (the limit is 10), and rates the final <c>all</c>.
+/// to count DNS lookups (the limit is 10, of which 2 may find nothing), and rates the final <c>all</c>.
 /// </summary>
 /// <param name="resolver">Resolves the SPF records.</param>
 public sealed class SpfAnalyzer(IDnsResolver resolver)
 {
     /// <summary>The most terms needing DNS lookups an SPF evaluation may use (RFC 7208 §4.6.4).</summary>
     public const int LookupLimit = 10;
+
+    /// <summary>The most lookups that may find nothing ("void lookups", RFC 7208 §4.6.4).</summary>
+    public const int VoidLookupLimit = 2;
 
     /// <summary>How deep nested includes and redirects are followed.</summary>
     private const int MaxDepth = 10;
@@ -225,7 +235,7 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
 
         var state = new EvaluationState();
         var root = records[0];
-        var allQualifier = await EvaluateAsync(domain, root, "", 0, state, cancellationToken).ConfigureAwait(false);
+        var (allQualifier, open) = await EvaluateAsync(domain, root, "", 0, state, cancellationToken).ConfigureAwait(false);
         var findings = state.Findings;
 
         if (state.Lookups > LookupLimit)
@@ -234,6 +244,20 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
                 "SPF allows at most 10 terms that need DNS lookups (include, a, mx, ptr, exists, redirect), counting every nested include. " +
                 "Beyond that, receivers stop with permerror and SPF fails for all mail. Remove unused includes, replace a / mx with ip4: / ip6: ranges, " +
                 "or ask a provider for a flatter include."));
+        }
+
+        if (state.Voids.Count > VoidLookupLimit)
+        {
+            findings.Add(new Finding(Severity.Error, FindingCode.SpfTooManyVoidLookups, $"Too many DNS lookups that find nothing: {state.Voids.Count} of {VoidLookupLimit}",
+                $"The names in these terms don't exist or have no matching records: {string.Join(", ", state.Voids)}. SPF allows 2 such lookups (RFC 7208 §4.6.4); " +
+                "receivers that apply the limit stop with permerror, and SPF fails for the mail that gets that far in the record. Remove the terms, or fix their names."));
+        }
+
+        if (open is not null)
+        {
+            findings.Add(new Finding(Severity.Error, FindingCode.SpfPermissiveAll, $"\"{open.Term}\" allows {open.Who} in the world",
+                $"{open.Why}, so {open.Who} passes SPF for this domain, whatever the record ends with. " +
+                "List only the servers that send mail for the domain, or remove the term."));
         }
 
         switch (allQualifier)
@@ -293,6 +317,8 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
     {
         /// <summary>The DNS lookups counted so far.</summary>
         public int Lookups;
+        /// <summary>The terms found so far whose lookup finds nothing, with the record's domain for an included one.</summary>
+        public readonly List<string> Voids = [];
         /// <summary>The <c>include:</c> mechanisms followed so far.</summary>
         public int Includes;
         /// <summary>The domains on the current include path, to detect loops.</summary>
@@ -307,16 +333,38 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
         public bool MacroReported;
     }
 
+    /// <summary>What a record gives servers that it doesn't mean to list.</summary>
+    /// <param name="All">The effective <c>all</c> qualifier, or null when there is none.</param>
+    /// <param name="Open">The first term before <c>all</c> that gives everyone a pass, or null when none does.</param>
+    private readonly record struct Evaluation(char? All, OpenTerm? Open);
+
+    /// <summary>A term that gives everyone a pass.</summary>
+    /// <param name="Term">The term as written.</param>
+    /// <param name="Who">Who passes, e.g. "every IPv4 server".</param>
+    /// <param name="Why">Why, as a clause that starts a sentence.</param>
+    private sealed record OpenTerm(string Term, string Who, string Why);
+
     /// <summary>Evaluates a record, following its includes and its redirect.</summary>
-    /// <returns>The effective <c>all</c> qualifier, or null when there is none.</returns>
-    private async Task<char?> EvaluateAsync(string domain, string record, string via, int depth, EvaluationState state, CancellationToken cancellationToken)
+    /// <returns>The effective <c>all</c> qualifier, and the term that lets everyone in, if any.</returns>
+    private async Task<Evaluation> EvaluateAsync(string domain, string record, string via, int depth, EvaluationState state, CancellationToken cancellationToken)
     {
         state.Visited.Add(domain);
         try
         {
             var (terms, errors) = Parse(record);
-            var own = terms.Count(t => t.CountsAsLookup && !(t.Name == "redirect" && terms.Any(a => !a.IsModifier && a.Name == "all")));
+            var mechanisms = terms.Where(t => !t.IsModifier).ToList();
+            var all = mechanisms.FirstOrDefault(t => t.Name == "all");
+
+            // Receivers stop at "all": the terms after it, and redirect=, are never looked up.
+            var reached = mechanisms.TakeWhile(t => t.Name != "all").ToList();
+            var own = reached.Count(t => t.CountsAsLookup) + (all is null ? terms.Count(t => t.IsModifier && t.CountsAsLookup) : 0);
             state.Lookups += own;
+            if (state.Lookups <= LookupLimit * 2)
+            {
+                var voids = await VoidTermsAsync(domain, reached, cancellationToken).ConfigureAwait(false);
+                state.Voids.AddRange(voids.Select(v => depth == 0 ? v : $"{v} (in {domain})"));
+            }
+
             var indent = new string(' ', depth * 2);
             state.Tree.Add($"{indent}{(via.Length == 0 ? domain : $"{via}{domain}")}  ({(own == 1 ? "1 lookup" : $"{own} lookups")})");
             state.Tree.Add($"{indent}  {record}");
@@ -333,8 +381,7 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
                     $"'{term.Raw}' is not the {term.Name} mechanism: a term with '=' is a modifier, and receivers ignore modifiers they don't know. Did you mean {meant}?"));
             }
 
-            var all = terms.FirstOrDefault(t => !t.IsModifier && t.Name == "all");
-            if (all is not null && terms.IndexOf(all) < terms.Count - 1 && terms.Skip(terms.IndexOf(all) + 1).Any(t => !t.IsModifier))
+            if (all is not null && mechanisms.Count > reached.Count + 1)
             {
                 state.Findings.Add(new Finding(Severity.Warning, FindingCode.SpfSyntaxError, $"Terms after \"all\" are never used{(depth == 0 ? string.Empty : $" ({domain})")}",
                     "Receivers stop at \"all\", so anything after it is ignored. Move \"all\" to the end."));
@@ -362,23 +409,41 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
                     "When a record has an \"all\" mechanism, receivers never follow redirect=. Remove one of them."));
             }
 
-            foreach (var term in terms.Where(t => !t.IsModifier && t.Name == "include" && !string.IsNullOrEmpty(t.Argument)))
+            OpenTerm? open = null;
+            foreach (var term in reached)
             {
-                state.Includes++;
-                await FollowAsync(domain, term.Argument!, "include:", depth, state, cancellationToken).ConfigureAwait(false);
+                var openTerm = term.MatchesEveryAddress ? OpenRange(term) : null;
+                if (term.Name == "include" && !string.IsNullOrEmpty(term.Argument))
+                {
+                    state.Includes++;
+                    var included = await FollowAsync(domain, term.Argument, "include:", depth, state, cancellationToken).ConfigureAwait(false);
+                    openTerm = included switch
+                    {
+                        { All: '+' } => new OpenTerm(term.Raw, "every server", $"The SPF record of {term.Argument} ends with +all"),
+                        { Open: { } inner } => new OpenTerm(term.Raw, inner.Who, $"The SPF record of {term.Argument} has \"{inner.Term}\""),
+                        _ => null,
+                    };
+                }
+
+                // Only a pass lets mail in.
+                if (term.Qualifier == '+')
+                {
+                    open ??= openTerm;
+                }
             }
 
             if (all is not null)
             {
-                return all.Qualifier;
+                return new Evaluation(all.Qualifier, open);
             }
 
             if (redirect?.Argument is { } target)
             {
-                return await FollowAsync(domain, target, "redirect=", depth, state, cancellationToken).ConfigureAwait(false);
+                var redirected = await FollowAsync(domain, target, "redirect=", depth, state, cancellationToken).ConfigureAwait(false);
+                return redirected with { Open = open ?? redirected.Open };
             }
 
-            return null;
+            return new Evaluation(null, open);
         }
         finally
         {
@@ -387,17 +452,61 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
     }
 
     /// <summary>
+    /// Returns the <c>a</c>, <c>mx</c> and <c>exists</c> terms whose lookup finds nothing, whatever the sender's address. A
+    /// lookup that fails isn't one of them, and terms with macros can't be looked up here.
+    /// </summary>
+    private async Task<List<string>> VoidTermsAsync(string domain, List<SpfTerm> terms, CancellationToken cancellationToken)
+    {
+        var lookups = terms.Where(t => t.Name is "a" or "mx" or "exists" && t.Argument?.Contains('%') != true)
+            .Select(async term =>
+            {
+                string name;
+                try
+                {
+                    name = DnsNames.Normalize(term.Argument ?? domain);
+                }
+                catch (DnsInputException)
+                {
+                    return null; // Already reported as a syntax error.
+                }
+
+                if (term.Name == "a")
+                {
+                    // Receivers look up A or AAAA, depending on the sender: only a name without either is always void.
+                    var addresses = await resolver.ResolveAddressesAsync(name, cancellationToken).ConfigureAwait(false);
+                    return IsVoid(addresses.A) && IsVoid(addresses.Aaaa) ? term.Raw : null;
+                }
+
+                var type = term.Name == "mx" ? DnsRecordType.MX : DnsRecordType.A;
+                return IsVoid(await resolver.QueryAsync(name, type, cancellationToken).ConfigureAwait(false)) ? term.Raw : null;
+            }).ToList();
+        return (await Task.WhenAll(lookups).ConfigureAwait(false)).OfType<string>().ToList();
+    }
+
+    /// <summary>Returns whether a query was answered with no records of its type: NXDOMAIN, or an empty answer.</summary>
+    private static bool IsVoid(DnsResponse response) =>
+        response.Status == DnsResponseStatus.NameError || (response.Status == DnsResponseStatus.NoError && !response.AnswersOf(response.QueryType).Any());
+
+    /// <summary>Describes a term with a prefix length of 0.</summary>
+    private static OpenTerm OpenRange(SpfTerm term)
+    {
+        // a and mx have the IPv6 length after "//": "a//0" and "mx/24//0", but "a/0//64" is open for IPv4.
+        var family = term.Name == "ip6" || (term.Name is "a" or "mx" && term.Raw.EndsWith("//0", StringComparison.Ordinal)) ? "IPv6" : "IPv4";
+        return new OpenTerm(term.Raw, $"every {family} server", $"A prefix length of 0 matches every {family} address");
+    }
+
+    /// <summary>
     /// Follows an <c>include:</c> or <c>redirect=</c> to the target's SPF record and evaluates it, unless it is a
     /// macro, a loop, too deep or beyond twice the lookup limit.
     /// </summary>
-    /// <returns>The target's effective <c>all</c> qualifier, or null when it has none or was not followed.</returns>
-    private async Task<char?> FollowAsync(string parent, string target, string via, int depth, EvaluationState state, CancellationToken cancellationToken)
+    /// <returns>The target's result, which is empty when it was not followed.</returns>
+    private async Task<Evaluation> FollowAsync(string parent, string target, string via, int depth, EvaluationState state, CancellationToken cancellationToken)
     {
         var indent = new string(' ', (depth + 1) * 2);
         if (target.Contains('%'))
         {
             state.Tree.Add($"{indent}{via}{target}  (macro, not followed)");
-            return null;
+            return default;
         }
 
         string name;
@@ -407,7 +516,7 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
         }
         catch (DnsInputException)
         {
-            return null; // Already reported as a syntax error.
+            return default; // Already reported as a syntax error.
         }
 
         if (state.Visited.Contains(name) || depth + 1 > MaxDepth || state.Lookups > LookupLimit * 2)
@@ -419,7 +528,7 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
                     $"{parent} includes {name}, which was already included. Receivers stop with permerror."));
             }
 
-            return null;
+            return default;
         }
 
         var response = await resolver.QueryAsync(name, DnsRecordType.TXT, cancellationToken).ConfigureAwait(false);
@@ -428,18 +537,22 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
             state.Tree.Add($"{indent}{via}{name}  (lookup failed: {response.Describe()})");
             state.Findings.Add(new Finding(Severity.Warning, FindingCode.EmailLookupFailed, $"Could not look up {via}{name}",
                 $"{response.Describe()}. Receivers that see the same will treat SPF as a temporary error."));
-            return null;
+            return default;
         }
 
         var records = response.TxtStrings().Where(IsSpfRecord).ToList();
         if (records.Count != 1)
         {
             state.Tree.Add($"{indent}{via}{name}  ({(records.Count == 0 ? "no SPF record" : $"{records.Count} SPF records")})");
+            var problem = records.Count > 0 ? "it has more than one SPF record"
+                : response.MissingAliasTarget is { } missing ? $"it is an alias (CNAME) for {missing}, which doesn't exist"
+                : response.Status == DnsResponseStatus.NameError ? "that name doesn't exist"
+                : "it has no SPF record";
             state.Findings.Add(new Finding(Severity.Error, FindingCode.SpfIncludeMissing,
                 records.Count == 0 ? $"{via}{name} has no SPF record" : $"{via}{name} has {records.Count} SPF records",
-                $"{parent} refers to {name}, but {(records.Count == 0 ? (response.Status == DnsResponseStatus.NameError ? "that name doesn't exist" : "it has no SPF record") : "it has more than one SPF record")}. " +
+                $"{parent} refers to {name}, but {problem}. " +
                 "Receivers stop with permerror and SPF fails. Check the provider's documentation for the correct include, or remove it."));
-            return null;
+            return default;
         }
 
         return await EvaluateAsync(name, records[0], via, depth + 1, state, cancellationToken).ConfigureAwait(false);

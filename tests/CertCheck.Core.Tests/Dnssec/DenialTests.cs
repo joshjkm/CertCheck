@@ -86,7 +86,9 @@ public sealed class DenialTests
 
         var result = Denial.NoData(response.Name, response.Type, Example, Proof(rfc, response));
 
-        Assert.True(result.Outcome == DenialOutcome.Proven, result.Reason);
+        // B.5 of RFC 5155 is a wildcard NODATA answer: its closest encloser proof uses an opt-out NSEC3, so it isn't
+        // secure (§9.2). The other examples have an NSEC3 for the name itself.
+        Assert.True(result.Outcome == (title == "B.5 " ? DenialOutcome.OptOut : DenialOutcome.Proven), result.Reason);
     }
 
     /// <summary>Verifies that the RFC 5155 NODATA proof for the empty non-terminal y.w.example holds.</summary>

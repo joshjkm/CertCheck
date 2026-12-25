@@ -55,7 +55,9 @@ public sealed class OsslPrivateKey : IDisposable
     /// <param name="pem">Text containing a PEM private key block.</param>
     /// <param name="passphrase">The passphrase of an encrypted key, or null.</param>
     /// <returns>The key, which the caller disposes.</returns>
-    /// <exception cref="FormatException">The text contains no private key block, or an OpenSSH format key.</exception>
+    /// <exception cref="FormatException">
+    /// The text contains no private key block, an OpenSSH format key, or a key encrypted with an unsupported cipher.
+    /// </exception>
     /// <exception cref="PassphraseRequiredException">
     /// The key is encrypted and the passphrase is missing or wrong.
     /// </exception>
@@ -92,6 +94,13 @@ public sealed class OsslPrivateKey : IDisposable
         {
             var errors = OpenSslException.DrainErrors();
             var exception = new OpenSslException("The private key could not be read", errors);
+            if (encrypted && exception.IsUnsupportedCipher)
+            {
+                throw new FormatException("The private key is encrypted with a cipher that is not supported, e.g. an old one such as DES or RC2; " +
+                                          "its passphrase was not checked. Convert the key with: openssl pkcs8 -topk8 -v2 aes-256-cbc -provider legacy " +
+                                          "-provider default -in <keyfile> -out <newkeyfile>");
+            }
+
             if (encrypted || exception.IsLikelyBadPassword)
             {
                 throw new PassphraseRequiredException(

@@ -262,6 +262,43 @@ public class TrustStoreTests
     }
 
     /// <summary>
+    /// Verifies that a server or intermediate certificate this computer explicitly distrusts is an error, although the
+    /// chain ends at a trusted root.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ChainAnalyzer_DistrustedCertificateBelowATrustedRoot_IsAnError(bool intermediate)
+    {
+        var distrusted = intermediate ? Pki.Intermediate : Pki.Leaf;
+        using var store = new SystemTrustStore([Pki.Root.ToOssl()], [distrusted.Sha256], "Test system store", null);
+        using var leaf = Pki.Leaf.ToOssl();
+        using var issuer = Pki.Intermediate.ToOssl();
+
+        var analysis = new ChainAnalyzer(store).Analyze([leaf, issuer], null, new ChainAnalysisOptions { SourceKind = ChainSourceKind.ServerSent }, Ct);
+
+        Assert.True(analysis.IsComplete);
+        Assert.False(analysis.IsTrusted);
+        var finding = Assert.Single(analysis.Findings, f => f.Code == FindingCode.CertificateDistrusted);
+        Assert.Equal(Severity.Error, finding.Severity);
+        Assert.Contains(finding, analysis.Chain[intermediate ? 1 : 0].Findings);
+        Assert.DoesNotContain(analysis.Findings, f => f.Code == FindingCode.RootTrusted);
+    }
+
+    /// <summary>Verifies that a distrusted certificate is reported when the chain is incomplete too.</summary>
+    [Fact]
+    public void ChainAnalyzer_DistrustedLeafWithMissingIntermediate_IsReported()
+    {
+        using var store = new SystemTrustStore([Pki.Root.ToOssl()], [Pki.Leaf.Sha256], "Test system store", null);
+        using var leaf = Pki.Leaf.ToOssl();
+
+        var analysis = new ChainAnalyzer(store).Analyze([leaf], null, new ChainAnalysisOptions { SourceKind = ChainSourceKind.ServerSent }, Ct);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Single(analysis.Findings, f => f.Code == FindingCode.CertificateDistrusted);
+    }
+
+    /// <summary>
     /// Verifies that a root distrusted here but in Mozilla's list is an error, without asking the operating system.
     /// </summary>
     [Fact]

@@ -234,6 +234,30 @@ public sealed class EmailCheckerTests : IDisposable
     }
 
     /// <summary>
+    /// Verifies that when an MX host is an alias for a name without an address, no finding advises pointing the MX at that
+    /// name.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Mx_AliasForANameWithoutAnAddress_IsntRecommended(bool targetExists)
+    {
+        Zone.Mx("example.test", 10, "alias.example.test").Cname("alias.example.test", "old-mx.example.test");
+        if (targetExists)
+        {
+            Zone.Txt("old-mx.example.test", "no address here");
+        }
+
+        var mx = (await Check()).Section("MX")!;
+
+        var alias = Assert.Single(mx.Findings, f => f.Code == FindingCode.MxIsAlias);
+        Assert.Contains("old-mx.example.test", alias.Detail);
+        Assert.DoesNotContain("Point the MX at old-mx.example.test", alias.Detail);
+        var unresolved = Assert.Single(mx.Findings, f => f.Code == FindingCode.MxHostUnresolved);
+        Assert.Contains("old-mx.example.test", unresolved.Detail);
+    }
+
+    /// <summary>
     /// Verifies that a domain with only an A record has an implicit MX, one without either has none, and a null MX
     /// means no mail.
     /// </summary>
@@ -356,6 +380,61 @@ public sealed class EmailCheckerTests : IDisposable
         Assert.Contains(spf.Findings, f => f.Code == FindingCode.SpfValid);
     }
 
+    /// <summary>
+    /// Verifies that a term before the final all that matches every address, itself or through an include, is an error.
+    /// </summary>
+    [Theory]
+    [InlineData("v=spf1 include:open.spf.test -all", "include:open.spf.test")]
+    [InlineData("v=spf1 include:nested.spf.test -all", "include:nested.spf.test")]
+    [InlineData("v=spf1 include:redirected.spf.test -all", "include:redirected.spf.test")]
+    [InlineData("v=spf1 include:range.spf.test -all", "include:range.spf.test")]
+    [InlineData("v=spf1 redirect=range.spf.test", "ip4:0.0.0.0/0")]
+    [InlineData("v=spf1 ip4:0.0.0.0/0 -all", "ip4:0.0.0.0/0")]
+    [InlineData("v=spf1 ip6:::/0 -all", "ip6:::/0")]
+    [InlineData("v=spf1 a/0 -all", "a/0")]
+    [InlineData("v=spf1 mx:mail.example.test/24//0 ~all", "mx:mail.example.test/24//0")]
+    public async Task Spf_TermThatMatchesEveryServer_IsPermissive(string record, string term)
+    {
+        OpenSpfRecords(record);
+
+        var spf = (await Check()).Section("SPF")!;
+
+        var finding = Assert.Single(spf.Findings, f => f.Code == FindingCode.SpfPermissiveAll);
+        Assert.Equal(Severity.Error, finding.Severity);
+        Assert.Contains($"\"{term}\"", finding.Title);
+        Assert.DoesNotContain(spf.Findings, f => f.Code == FindingCode.SpfValid);
+    }
+
+    /// <summary>
+    /// Verifies that a term matching every address is not reported when it doesn't give a pass or is never reached, and
+    /// that the final all of an include only counts when it is +all.
+    /// </summary>
+    [Theory]
+    [InlineData("v=spf1 mx -include:open.spf.test -all")]
+    [InlineData("v=spf1 mx ?ip4:0.0.0.0/0 -all")]
+    [InlineData("v=spf1 mx -all ip4:0.0.0.0/0")]
+    [InlineData("v=spf1 include:closed.spf.test -all")]
+    [InlineData("v=spf1 ip4:10.0.0.0/8 ip6:2001:db8::/32 -all")]
+    public async Task Spf_TermThatLetsNobodyElseIn_IsNotPermissive(string record)
+    {
+        OpenSpfRecords(record);
+
+        Assert.DoesNotContain((await Check()).Section("SPF")!.Findings, f => f.Code == FindingCode.SpfPermissiveAll);
+    }
+
+    /// <summary>
+    /// Adds example.test with the SPF <paramref name="record"/>, and records to include that let every server in (open,
+    /// nested, redirected, range) or not (closed).
+    /// </summary>
+    private void OpenSpfRecords(string record) =>
+        Zone.Mx("example.test", 10, "mail.example.test").A("mail.example.test", "192.0.2.25").A("example.test", "192.0.2.80")
+            .Txt("example.test", record)
+            .Txt("open.spf.test", "v=spf1 +all")
+            .Txt("nested.spf.test", "v=spf1 include:open.spf.test -all")
+            .Txt("redirected.spf.test", "v=spf1 redirect=open.spf.test")
+            .Txt("range.spf.test", "v=spf1 ip4:0.0.0.0/0 -all")
+            .Txt("closed.spf.test", "v=spf1 ip4:198.51.100.0/24 ~all");
+
     /// <summary>Verifies that DNS lookups in nested includes are counted, and more than 10 is an error.</summary>
     [Fact]
     public async Task Spf_CountsNestedLookupsAndFlagsTooMany()
@@ -407,11 +486,99 @@ public sealed class EmailCheckerTests : IDisposable
             .Txt("example.test", "v=spf1 include:a.spf.test include:b.spf.test -all")
             .Txt("a.spf.test", "v=spf1 include:shared.spf.test ~all")
             .Txt("b.spf.test", "v=spf1 include:shared.spf.test ~all")
-            .Txt("shared.spf.test", "v=spf1 a mx ~all");
+            .Txt("shared.spf.test", "v=spf1 a mx ~all").A("shared.spf.test", "192.0.2.90").Mx("shared.spf.test", 10, "mail.example.test");
         var spf = (await Check()).Section("SPF")!;
         Assert.DoesNotContain(spf.Findings, f => f.Code == FindingCode.SpfSyntaxError);
         Assert.Contains(spf.Findings, f => f.Code == FindingCode.SpfValid);
         Assert.Equal("-all · 8/10 lookups", spf.Summary);
+    }
+
+    /// <summary>
+    /// Verifies that terms after "all", which receivers never reach, are neither counted nor followed: they can't break
+    /// the record.
+    /// </summary>
+    [Theory]
+    [InlineData("v=spf1 mx -all a:1.test a:2.test a:3.test a:4.test a:5.test a:6.test a:7.test a:8.test a:9.test a:10.test")]
+    [InlineData("v=spf1 mx -all include:gone.spf.test")]
+    public async Task Spf_TermsAfterAll_AreNotCountedOrFollowed(string record)
+    {
+        Zone.Mx("example.test", 10, "mail.example.test").A("mail.example.test", "192.0.2.25").Txt("example.test", record);
+
+        var spf = (await Check()).Section("SPF")!;
+
+        Assert.Equal("-all · 1/10 lookups", spf.Summary);
+        Assert.Equal("None", spf.Details.Single(d => d.Label == "Includes").Value);
+        Assert.DoesNotContain(spf.Findings, f => f.Severity == Severity.Error);
+        Assert.Contains(spf.Findings, f => f.Code == FindingCode.SpfSyntaxError && f.Title.StartsWith("Terms after \"all\"", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Verifies that more than two lookups that find nothing are an error (RFC 7208 §4.6.4), counted over the includes
+    /// too.
+    /// </summary>
+    [Theory]
+    [InlineData("v=spf1 a:gone1.test a:gone2.test a:gone3.test -all")]
+    [InlineData("v=spf1 a:gone1.test mx:gone2.test exists:gone3.test -all")]
+    [InlineData("v=spf1 a:gone1.test a:gone1.test include:voids.spf.test -all")]
+    public async Task Spf_MoreThanTwoVoidLookups_IsAnError(string record)
+    {
+        VoidSpfRecords(record);
+
+        var spf = (await Check()).Section("SPF")!;
+
+        var error = Assert.Single(spf.Findings, f => f.Code == FindingCode.SpfTooManyVoidLookups);
+        Assert.Equal(Severity.Error, error.Severity);
+        Assert.Contains("a:gone1.test", error.Detail);
+        Assert.DoesNotContain(spf.Findings, f => f.Code == FindingCode.SpfValid);
+    }
+
+    /// <summary>
+    /// Verifies that two empty lookups are allowed, and that names with only IPv6 addresses, macros, terms after "all"
+    /// and failed lookups don't count as empty.
+    /// </summary>
+    [Theory]
+    [InlineData("v=spf1 a:gone1.test a:gone2.test -all")]
+    [InlineData("v=spf1 a:gone1.test a:gone2.test a:v6.spf.test -all")]
+    [InlineData("v=spf1 a:gone1.test a:gone2.test exists:%{i}.gone.test -all")]
+    [InlineData("v=spf1 a:gone1.test a:gone2.test -all a:gone3.test")]
+    [InlineData("v=spf1 a:gone1.test a:gone2.test mx -all")]
+    public async Task Spf_UpToTwoVoidLookups_AreAllowed(string record)
+    {
+        VoidSpfRecords(record);
+
+        var spf = (await Check()).Section("SPF")!;
+
+        Assert.DoesNotContain(spf.Findings, f => f.Code == FindingCode.SpfTooManyVoidLookups);
+        Assert.Contains(spf.Findings, f => f.Code == FindingCode.SpfValid);
+    }
+
+    /// <summary>Adds example.test with the SPF <paramref name="record"/>, and names for terms with and without results.</summary>
+    private void VoidSpfRecords(string record) =>
+        Zone.Mx("example.test", 10, "mail.example.test").A("mail.example.test", "192.0.2.25").Txt("example.test", record)
+            .Aaaa("v6.spf.test", "2001:db8::25")
+            .Txt("voids.spf.test", "v=spf1 mx ~all");
+
+    /// <summary>
+    /// Verifies that a name whose alias leads nowhere is described as that, not as a name that doesn't exist: the mail
+    /// domain, a DKIM selector and an SPF include.
+    /// </summary>
+    [Fact]
+    public async Task DanglingAliases_AreNotCalledMissingNames()
+    {
+        Zone.Mx("example.test", 10, "mail.example.test").A("mail.example.test", "192.0.2.25").Txt("example.test", "v=spf1 include:_spf.example.test -all")
+            .Cname("_spf.example.test", "spf.gone.test")
+            .Cname("s1._domainkey.example.test", "s1.gone.test")
+            .Cname("www.example.test", "www.gone.test");
+
+        var report = await Check(selectors: ["s1"]);
+        var domain = Assert.Single((await Check("www.example.test")).GeneralFindings, f => f.Code == FindingCode.EmailDomainNotFound);
+
+        var dkim = Assert.Single(report.Section("DKIM")!.Findings, f => f.Code == FindingCode.DkimNotFound);
+        Assert.Contains("is an alias (CNAME) for s1.gone.test, which doesn't exist", dkim.Detail);
+        var include = Assert.Single(report.Section("SPF")!.Findings, f => f.Code == FindingCode.SpfIncludeMissing);
+        Assert.Contains("is an alias (CNAME) for spf.gone.test, which doesn't exist", include.Detail);
+        Assert.Contains("www.gone.test", domain.Title);
+        Assert.DoesNotContain("no DNS records at all", domain.Detail);
     }
 
     // ---- DMARC ----
@@ -453,6 +620,39 @@ public sealed class EmailCheckerTests : IDisposable
         Assert.Contains(dmarc.Findings, f => f.Code == FindingCode.DmarcInherited);
         Assert.Contains(dmarc.Findings, f => f.Code == FindingCode.DmarcPolicyEnforced && f.Title.EndsWith("quarantine", StringComparison.Ordinal));
         Assert.Contains("inherited by news.example.test", dmarc.QueriedName);
+    }
+
+    /// <summary>
+    /// Verifies that a TXT record at the domain that isn't a DMARC record (e.g. from a wildcard) is discarded, and the
+    /// Organizational Domain's policy applies (RFC 7489 §6.6.3).
+    /// </summary>
+    [Fact]
+    public async Task Dmarc_UnrelatedTxtRecord_StillInheritsFromTheOrganizationalDomain()
+    {
+        GoodDomain();
+        Zone.Mx("news.example.test", 10, "mail1.example.test").Txt("_dmarc.news.example.test", "v=spf1 -all");
+
+        var dmarc = (await Check("news.example.test")).Section("DMARC")!;
+
+        Assert.Equal("inherited · reject", dmarc.Summary);
+        Assert.DoesNotContain(dmarc.Findings, f => f.Code == FindingCode.DmarcSyntaxError);
+    }
+
+    /// <summary>
+    /// Verifies that a TXT record at a subdomain that isn't a DMARC record is reported when the Organizational Domain has
+    /// no policy either.
+    /// </summary>
+    [Fact]
+    public async Task Dmarc_UnrelatedTxtRecordAndNoInheritedPolicy_IsInvalid()
+    {
+        GoodDomain();
+        Zone.Remove("_dmarc.example.test", DnsRecordType.TXT);
+        Zone.Mx("news.example.test", 10, "mail1.example.test").Txt("_dmarc.news.example.test", "p=reject");
+
+        var dmarc = (await Check("news.example.test")).Section("DMARC")!;
+
+        Assert.Equal("Invalid", dmarc.Summary);
+        Assert.Equal(["p=reject"], dmarc.Records);
     }
 
     /// <summary>

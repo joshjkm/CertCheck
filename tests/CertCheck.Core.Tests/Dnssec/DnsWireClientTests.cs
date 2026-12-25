@@ -141,6 +141,43 @@ public sealed class DnsWireClientTests
         Assert.Equal(["udp", "tcp"], server.Received.Select(r => r.Transport));
     }
 
+    /// <summary>
+    /// Verifies that a UDP answer cut off in the middle of a record or of the question, with the truncated flag set, is
+    /// repeated over TCP like one cut between records.
+    /// </summary>
+    [Theory]
+    [InlineData(60)]
+    [InlineData(20)]
+    public async Task Query_CutOffMidRecord_IsRepeatedOverTcp(int length)
+    {
+        using var server = new TestDnsServer { Handler = q => Reply(q, ZoneText.Parse("a.example.test. 300 IN TXT \"some text that is cut off\"")), CutUdpAt = length };
+
+        var response = await new DnsWireClient(TimeSpan.FromSeconds(1)).QueryAsync(EndPoint(server), new WireQuery(DnsName.Parse("a.example.test"), RrType.TXT), Ct);
+
+        Assert.True(response.Responded, response.Error);
+        Assert.Single(response.Answer);
+        Assert.Equal(["udp", "tcp"], server.Received.Select(r => r.Transport));
+    }
+
+    /// <summary>
+    /// Verifies that a cut-off UDP datagram with another message ID is ignored, not taken for a truncated answer.
+    /// </summary>
+    [Fact]
+    public async Task Query_CutOffWithAnotherId_IsIgnored()
+    {
+        using var server = new TestDnsServer
+        {
+            Handler = q => Reply(new DnsMessage { Id = q.Id ^ 1, QuestionName = q.QuestionName, QuestionType = q.QuestionType }, ZoneText.Parse("a.example.test. 300 IN A 192.0.2.1")),
+            CutUdpAt = 40,
+        };
+
+        var response = await new DnsWireClient(TimeSpan.FromMilliseconds(300), udpAttempts: 1)
+            .QueryAsync(EndPoint(server), new WireQuery(DnsName.Parse("a.example.test"), RrType.A), Ct);
+
+        Assert.True(response.TimedOut);
+        Assert.DoesNotContain(server.Queries, q => q.Transport == "tcp");
+    }
+
     /// <summary>Verifies that a TCP-only query goes over TCP without trying UDP.</summary>
     [Fact]
     public async Task Query_TcpOnly()

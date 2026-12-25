@@ -101,7 +101,7 @@ public sealed class DaneTests
         Assert.Equal(TlsaMatch.Match, TlsaMatcher.Match([record], await Scan()).Result);
         var wrongName = TlsaMatcher.Match([record], await Scan(serverName: "other.example.test"));
         Assert.Equal(TlsaMatch.NoMatch, wrongName.Result);
-        Assert.Contains("isn't valid for the MX host name", wrongName.Detail);
+        Assert.Contains("isn't valid for other.example.test", wrongName.Detail);
     }
 
     /// <summary>
@@ -754,14 +754,16 @@ public sealed class DaneTests
     /// <param name="serverCert">The certificate the SMTP server presents.</param>
     /// <param name="startTls">Whether the SMTP server offers STARTTLS.</param>
     /// <param name="port">The mail port to connect to, or null for the test SMTP server's port.</param>
-    private static async Task<EmailReport> CheckEmail(TestDnssecNetwork network, TestCert serverCert, bool startTls = true, int? port = null)
+    /// <param name="domain">The mail domain to check: example.test, or lists.example.test, an alias for it.</param>
+    private static async Task<EmailReport> CheckEmail(TestDnssecNetwork network, TestCert serverCert, bool startTls = true, int? port = null, string domain = "example.test")
     {
-        using var dns = new TestDnsServer(new TestZone().Mx("example.test", 10, "mail1.example.test").A("mail1.example.test", "127.0.0.1"));
+        using var dns = new TestDnsServer(new TestZone().Mx("example.test", 10, "mail1.example.test").A("mail1.example.test", "127.0.0.1")
+            .Cname("lists.example.test", "example.test"));
         using var smtp = new TestTlsServer(serverCert, [Pki.Intermediate], smtp: new SmtpScript { Capabilities = startTls ? ["STARTTLS"] : ["PIPELINING"] },
             address: IPAddress.Loopback);
         var resolver = await DnsClientResolver.CreateAsync(new DnsResolverOptions { Server = dns.Address, Timeout = TimeSpan.FromSeconds(2) }, Ct);
         var checker = new EmailChecker(resolver, null, new TlsScanner(Pki.TrustStore()), new DnssecValidator(network, network.Anchors)) { MailPort = port ?? smtp.Port };
-        return await checker.CheckAsync(new EmailRequest { Domain = "example.test", Now = Now, MailTlsTimeout = TimeSpan.FromSeconds(5) }, Ct);
+        return await checker.CheckAsync(new EmailRequest { Domain = domain, Now = Now, MailTlsTimeout = TimeSpan.FromSeconds(5) }, Ct);
     }
 
     /// <summary>
@@ -780,6 +782,43 @@ public sealed class DaneTests
         var section = report.Section("DANE")!;
         Assert.Equal("In use on 1 of 1 mail server", section.Summary);
         Assert.Contains("DANE: 3 1 1 · matches on 1 of 1 address", EmailChecker.ToText(report));
+    }
+
+    /// <summary>
+    /// Verifies that with a DANE-TA record a certificate for the mail domain counts like one for the MX host, as RFC 7672
+    /// §3.2.2 requires of senders, and one for another name doesn't.
+    /// </summary>
+    [Theory]
+    [InlineData("mail1.example.test", true)]
+    [InlineData("example.test", true)]
+    [InlineData("*.example.test", true)]
+    [InlineData("other.example.test", false)]
+    public async Task Email_DaneTa_AcceptsTheMxHostAndTheMailDomain(string certificateName, bool matches)
+    {
+        var certificate = TestPki.Leaf(Pki.Intermediate, certificateName, rsa: false, notBefore: Now.AddDays(-10), notAfter: Now.AddDays(365));
+
+        var report = await CheckEmail(Network($"2 1 1 {Spki256(Pki.Intermediate)}").SignAll(), certificate);
+
+        var findings = Assert.Single(report.MailTls!.Hosts).Findings;
+        Assert.Equal(matches, findings.Any(f => f.Code == FindingCode.DaneMatch));
+        Assert.Equal(!matches, findings.Any(f => f.Code == FindingCode.DaneNoMatch && f.Detail.Contains("isn't valid for mail1.example.test or example.test", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// Verifies that with a DANE-TA record a certificate for the name the mail domain is an alias for counts too.
+    /// </summary>
+    [Fact]
+    public async Task Email_DaneTa_AcceptsTheNameTheMailDomainIsAnAliasFor()
+    {
+        var network = Network($"2 1 1 {Spki256(Pki.Intermediate)}");
+        network.Zone("example.test").Add("lists 300 IN CNAME example.test.");
+        network.SignAll();
+
+        var certificate = TestPki.Leaf(Pki.Intermediate, "example.test", rsa: false, notBefore: Now.AddDays(-10), notAfter: Now.AddDays(365));
+
+        var report = await CheckEmail(network, certificate, domain: "lists.example.test");
+
+        Assert.Contains(Assert.Single(report.MailTls!.Hosts).Findings, f => f.Code == FindingCode.DaneMatch);
     }
 
     /// <summary>
@@ -823,6 +862,29 @@ public sealed class DaneTests
 
         var error = Assert.Single(Assert.Single(report!.Hosts).Findings, f => f.Code == FindingCode.DaneNoMatch);
         Assert.Equal(Severity.Error, error.Severity);
+    }
+
+    /// <summary>
+    /// Verifies that for an MX host that is an alias, a DANE-TA record checks the certificate against the name that has the
+    /// TLSA records (RFC 7672 §3.2.2), whether that is the alias's target or the MX host itself.
+    /// </summary>
+    [Theory]
+    [InlineData("mail1.example.test", "mail1.example.test", true)]
+    [InlineData("mail1.example.test", "mx.example.test", false)]
+    [InlineData("mx.example.test", "mx.example.test", true)]
+    [InlineData("mx.example.test", "mail1.example.test", false)]
+    public async Task MailTls_AliasMxHost_DaneTaChecksTheNameWithTheTlsaRecords(string tlsaHost, string certificateName, bool matches)
+    {
+        var certificate = TestPki.Leaf(Pki.Intermediate, certificateName, rsa: false, notBefore: Now.AddDays(-10), notAfter: Now.AddDays(365));
+        using var smtp = new TestTlsServer(certificate, [Pki.Intermediate], smtp: new SmtpScript { Capabilities = ["STARTTLS"] }, address: IPAddress.Loopback);
+        using var trustStore = Pki.TrustStore();
+        var dane = new MailDane("mx.example.test", $"_25._tcp.{tlsaHost}", DnssecStatus.Secure, [Tlsa(2, 1, 1, Spki256(Pki.Intermediate))],
+            Applies: true, LookupFailed: false, Findings: []);
+
+        var report = await new MailTlsChecker(new TlsScanner(trustStore), smtp.Port).CheckAsync(
+            [new MailServer(10, "mx.example.test", ["127.0.0.1"], "mail1.example.test")], MtaStsMode.NotConfigured, TimeSpan.FromSeconds(5), Now, Ct, [dane]);
+
+        Assert.Equal(matches, Assert.Single(report!.Hosts).Findings.Any(f => f.Code == FindingCode.DaneMatch));
     }
 
     /// <summary>Verifies that a mail server with TLSA records that doesn't offer STARTTLS is an error.</summary>

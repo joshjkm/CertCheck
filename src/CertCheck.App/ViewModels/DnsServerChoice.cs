@@ -38,7 +38,10 @@ public sealed partial class DnsServerChoice(DnsServerHistory history) : Observab
     public DnsResolverOptions Options(DnsResolverOptions? template = null) => (template ?? new DnsResolverOptions()) with { Server = Server };
 
     /// <summary>
-    /// Saves the server in the shared recent list; called once it has answered. The system resolver isn't stored.
+    /// Saves a server in the shared recent list; called once it has answered. The system resolver isn't stored.
     /// </summary>
-    public void Remember() => History.Remember(Server);
+    /// <param name="server">
+    /// The <see cref="Server"/> the check started with: the box may have been edited since.
+    /// </param>
+    public void Remember(string? server) => History.Remember(server);
 }

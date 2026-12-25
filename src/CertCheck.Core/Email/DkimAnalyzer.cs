@@ -129,8 +129,11 @@ public sealed class DkimAnalyzer(IDnsResolver resolver)
                 if (specified)
                 {
                     findings.Add(new Finding(Severity.Error, FindingCode.DkimNotFound, $"No DKIM key for selector \"{selector}\"",
-                        $"{name} {(response.Status == DnsResponseStatus.NameError ? "doesn't exist" : "has no DKIM record")}. Mail signed with s={selector} fails " +
-                        "DKIM. Check the selector in a message's DKIM-Signature header, and that the record was published in the right DNS zone."));
+                        response.MissingAliasTarget is { } target
+                            ? $"{name} is an alias (CNAME) for {target}, which doesn't exist. Mail signed with s={selector} fails DKIM. " +
+                              "Check the CNAME's target for typos, and that the mail service has published its key (some do only once DKIM is turned on there)."
+                            : $"{name} {(response.Status == DnsResponseStatus.NameError ? "doesn't exist" : "has no DKIM record")}. Mail signed with s={selector} fails " +
+                              "DKIM. Check the selector in a message's DKIM-Signature header, and that the record was published in the right DNS zone."));
                 }
 
                 continue;

@@ -256,26 +256,23 @@ public sealed partial class DnsLookupViewModel : ViewModelBase
         Status = $"Querying {(DnsServer.Server ?? DnsServer.Placeholder)}…";
         try
         {
-            var options = new DnsResolverOptions { Timeout = Timeout, UseTcpOnly = UseTcp, Recursion = Recursion, RequestDnsSec = RequestDnsSec };
-            var resolver = await _resolverFactory(DnsServer.Options(options), cancellationToken);
-            IDnsResolver? comparison = null;
-            if (CompareWithSystem && DnsServer.IsCustom)
-            {
-                comparison = await _resolverFactory(options with { Server = null }, cancellationToken);
-            }
-
+            // The page can be edited while the lookup runs: it uses what was entered when it started.
+            var options = DnsServer.Options(new DnsResolverOptions { Timeout = Timeout, UseTcpOnly = UseTcp, Recursion = Recursion, RequestDnsSec = RequestDnsSec });
             var request = new DnsLookupRequest { Name = Name, Types = SelectedType.Types };
-            var result = await Task.Run(() => DnsLookup.RunAsync(resolver, request, comparison, Recursion, cancellationToken), cancellationToken);
+            var compare = CompareWithSystem && DnsServer.IsCustom;
+            var resolver = await _resolverFactory(options, cancellationToken);
+            var comparison = compare ? await _resolverFactory(options with { Server = null }, cancellationToken) : null;
+            var result = await Task.Run(() => DnsLookup.RunAsync(resolver, request, comparison, options.Recursion, cancellationToken), cancellationToken);
             var dnssec = new Dictionary<DnsRecordType, DnssecResult>();
             // An authoritative server (recursion off) can't answer for the root and the parent zones, so there is no
             // chain of trust to validate through it.
-            if (RequestDnsSec && Recursion && result.AnyResponse)
+            if (options.RequestDnsSec && options.Recursion && result.AnyResponse)
             {
                 Status = "Validating DNSSEC…";
                 var checks = result.Responses.Where(r => r.Responded).Select(r => r.QueryType).Distinct()
                     .Select(async type => (type, await _dnssecCheck(new DnssecRequest
                     {
-                        Name = result.QueryName, Type = (int)type, Server = DnsServer.Server, Timeout = Timeout, FallBackToAuthoritative = false,
+                        Name = result.QueryName, Type = (int)type, Server = options.Server, Timeout = options.Timeout, FallBackToAuthoritative = false,
                     }, cancellationToken)));
                 foreach (var (type, check) in await Task.Run(() => Task.WhenAll(checks), cancellationToken))
                 {
@@ -286,7 +283,7 @@ public sealed partial class DnsLookupViewModel : ViewModelBase
             Apply(result, dnssec);
             if (result.AnyResponse)
             {
-                DnsServer.Remember();
+                DnsServer.Remember(options.Server);
             }
 
             Status = null;

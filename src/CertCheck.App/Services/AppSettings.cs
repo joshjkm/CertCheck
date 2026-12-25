@@ -5,7 +5,10 @@ using CertCheck.Core.Pfx;
 
 namespace CertCheck.App.Services;
 
-/// <summary>Preferences remembered between sessions (no secrets are stored).</summary>
+/// <summary>
+/// Preferences remembered between sessions (no secrets are stored). The lists and the theme are never null, also when the
+/// settings file says so (e.g. edited by hand).
+/// </summary>
 public sealed class AppSettings
 {
     /// <summary>
@@ -13,7 +16,7 @@ public sealed class AppSettings
     /// </summary>
     public string? OutputFolder { get; set; }
     /// <summary>Gets or sets the theme: <c>System</c>, <c>Light</c> or <c>Dark</c>.</summary>
-    public string Theme { get; set; } = "System";
+    public string Theme { get; set => field = value ?? "System"; } = "System";
     /// <summary>Gets or sets the organization (O) last entered on the Key &amp; CSR page.</summary>
     public string? Organization { get; set; }
     /// <summary>Gets or sets the organizational unit (OU) last entered on the Key &amp; CSR page.</summary>
@@ -37,10 +40,10 @@ public sealed class AppSettings
     /// <summary>Gets or sets a value indicating whether Scan Website checks revocation.</summary>
     public bool CheckRevocation { get; set; } = true;
     /// <summary>Gets or sets the targets recently scanned on Scan Website, most recent first.</summary>
-    public List<string> RecentScanTargets { get; set; } = [];
+    public List<string> RecentScanTargets { get; set => field = WithoutNulls(value); } = [];
 
     /// <summary>Gets or sets the lines of the Scan List page (hosts and <c>#</c> comments), as typed.</summary>
-    public List<string> ScanList { get; set; } = [];
+    public List<string> ScanList { get; set => field = WithoutNulls(value); } = [];
 
     /// <summary>Gets or sets a value indicating whether the Scan List tests protocol versions.</summary>
     public bool ScanListProbeProtocols { get; set; }
@@ -57,7 +60,7 @@ public sealed class AppSettings
     /// Gets or sets the DNS servers recently used on the pages that query DNS, most recent first; see
     /// <see cref="DnsServerHistory"/>.
     /// </summary>
-    public List<string> RecentDnsServers { get; set; } = [];
+    public List<string> RecentDnsServers { get; set => field = WithoutNulls(value); } = [];
 
     /// <summary>Gets or sets the main window's bounds from the last session.</summary>
     public WindowPlacement? Window { get; set; }
@@ -65,6 +68,9 @@ public sealed class AppSettings
     /// <summary>Gets the default output folder: <c>CertCheck</c> in the user's Documents folder.</summary>
     public static string DefaultOutputFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "CertCheck");
+
+    /// <summary>Returns the list without null entries, or an empty list for null.</summary>
+    private static List<string> WithoutNulls(IEnumerable<string?>? list) => list?.OfType<string>().ToList() ?? [];
 }
 
 /// <summary>
@@ -112,7 +118,8 @@ public sealed class InMemorySettingsStore(AppSettings? settings = null) : ISetti
 /// <summary>
 /// Stores settings as JSON in <c>CertCheck.settings.json</c> next to the executable, so the app is portable (copy the
 /// folder and the settings go with it). When that folder cannot be written (e.g. under Program Files), settings are
-/// saved to the per-user folder (e.g. <c>%APPDATA%\CertCheck\settings.json</c>) instead. Settings found only there
+/// saved to the per-user folder (e.g. <c>%APPDATA%\CertCheck\settings.json</c>) instead, and read from there as long as
+/// that file is newer and the portable one still cannot be written. Settings found only there
 /// (from earlier versions) are imported and written to the portable file on the next save. A macOS app bundle is never
 /// written to; see <see cref="StorageLocations"/>.
 /// </summary>
@@ -134,7 +141,8 @@ public sealed class JsonSettingsStore : ISettingsStore
 
     /// <summary>
     /// Initializes a new instance of the <see cref="JsonSettingsStore"/> class and loads the settings from the first
-    /// location that has them, or starts with the defaults.
+    /// location that has them, or starts with the defaults. The fallback comes first when settings were saved there
+    /// because <paramref name="path"/> cannot be written.
     /// </summary>
     /// <param name="path">Where settings are saved.</param>
     /// <param name="fallbackPath">Where settings are saved when <paramref name="path"/> cannot be written.</param>
@@ -146,7 +154,9 @@ public sealed class JsonSettingsStore : ISettingsStore
     {
         Location = path;
         _fallbackPath = fallbackPath;
-        string?[] sources = [path, .. (importPaths ?? []), fallbackPath];
+        string?[] sources = fallbackPath is not null && IsSuperseded(path, fallbackPath)
+            ? [fallbackPath, path, .. (importPaths ?? [])]
+            : [path, .. (importPaths ?? []), fallbackPath];
         Settings = sources.OfType<string>().Select(Load).FirstOrDefault(settings => settings is not null) ?? new AppSettings();
     }
 
@@ -174,6 +184,47 @@ public sealed class JsonSettingsStore : ISettingsStore
         if (_fallbackPath is not null && _fallbackPath != Location && TryWrite(_fallbackPath, json))
         {
             Location = _fallbackPath;
+        }
+    }
+
+    /// <summary>
+    /// Returns whether the settings at <paramref name="path"/> are out of date because later ones could only be saved at
+    /// <paramref name="fallbackPath"/>. A newer fallback alone isn't enough: every copy of CertCheck on the computer shares
+    /// it, so next to a writable file it belongs to another copy.
+    /// </summary>
+    private static bool IsSuperseded(string path, string fallbackPath)
+    {
+        try
+        {
+            return File.Exists(path) && File.Exists(fallbackPath) &&
+                   File.GetLastWriteTimeUtc(fallbackPath) > File.GetLastWriteTimeUtc(path) && !CanReplace(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Returns whether <see cref="TryWrite"/> could replace the existing file at <paramref name="path"/>, without changing
+    /// it.
+    /// </summary>
+    private static bool CanReplace(string path)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                // Windows doesn't replace a file that is read-only itself; elsewhere only the folder matters.
+                using var existing = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            }
+
+            using var temporary = new FileStream(path + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 
