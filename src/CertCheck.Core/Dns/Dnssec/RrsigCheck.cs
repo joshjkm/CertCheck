@@ -48,7 +48,13 @@ public static class RrsigCheck
     /// </param>
     /// <returns>The outcome of the check.</returns>
     public static SignatureState Check(WireRecord rrsig, IReadOnlyList<WireRecord> rrset, IReadOnlyList<WireRecord> dnskeys, DateTimeOffset now,
-        out WireRecord? key)
+        out WireRecord? key) => Check(rrsig, rrset, dnskeys, now, DnssecCrypto.Verify, out key);
+
+    /// <summary>
+    /// Checks a signature as the public overload does, with <paramref name="verifier"/> for the cryptography.
+    /// </summary>
+    internal static SignatureState Check(WireRecord rrsig, IReadOnlyList<WireRecord> rrset, IReadOnlyList<WireRecord> dnskeys, DateTimeOffset now,
+        SignatureVerifier verifier, out WireRecord? key)
     {
         key = null;
         if (rrset.Count == 0 || rrsig.Type != RrType.RRSIG)
@@ -102,7 +108,7 @@ public static class RrsigCheck
         var unsupported = 0;
         foreach (var candidate in candidates)
         {
-            switch (DnssecCrypto.Verify(sig.Algorithm, candidate.Data!.PublicKey, data, sig.Signature))
+            switch (verifier(sig.Algorithm, candidate.Data!.PublicKey, data, sig.Signature))
             {
                 case VerifyResult.Valid:
                     key = candidate.Record;

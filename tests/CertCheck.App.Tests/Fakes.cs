@@ -26,6 +26,10 @@ public sealed class FakePlatformServices : IPlatformServices
     /// Gets the text last copied with <see cref="CopyTextAsync"/>, or <see langword="null"/> when nothing was copied.
     /// </summary>
     public string? Clipboard { get; private set; }
+    /// <summary>
+    /// Gets or sets the exception the pickers and the clipboard fail with, or <see langword="null"/> when they work.
+    /// </summary>
+    public Exception? Failure { get; set; }
     /// <summary>Gets the folders passed to <see cref="OpenFolder"/>, in order.</summary>
     public List<string> OpenedFolders { get; } = [];
 
@@ -34,18 +38,25 @@ public sealed class FakePlatformServices : IPlatformServices
     /// </summary>
     /// <param name="title">The dialog title; ignored.</param>
     /// <returns>The files in <see cref="FilesToOpen"/> and the problems in <see cref="ProblemsToReport"/>.</returns>
-    public Task<PickedFiles> OpenFilesAsync(string title) => Task.FromResult(new PickedFiles(FilesToOpen.ToList(), ProblemsToReport.ToList()));
+    public Task<PickedFiles> OpenFilesAsync(string title) =>
+        Failure is null ? Task.FromResult(new PickedFiles(FilesToOpen.ToList(), ProblemsToReport.ToList())) : Task.FromException<PickedFiles>(Failure);
 
     /// <summary>Returns <see cref="FolderToPick"/> without showing a dialog.</summary>
     /// <param name="title">The dialog title; ignored.</param>
     /// <param name="startFolder">The folder the dialog would start in; ignored.</param>
     /// <returns>The value of <see cref="FolderToPick"/>.</returns>
-    public Task<string?> PickFolderAsync(string title, string? startFolder) => Task.FromResult(FolderToPick);
+    public Task<string?> PickFolderAsync(string title, string? startFolder) =>
+        Failure is null ? Task.FromResult(FolderToPick) : Task.FromException<string?>(Failure);
 
     /// <summary>Stores the text in <see cref="Clipboard"/>.</summary>
     /// <param name="text">The text to copy.</param>
     public Task CopyTextAsync(string text)
     {
+        if (Failure is not null)
+        {
+            return Task.FromException(Failure);
+        }
+
         Clipboard = text;
         return Task.CompletedTask;
     }
@@ -169,6 +180,18 @@ public sealed class BlockingRevocationTransport(IRevocationTransport inner) : IR
         await _released.Task.WaitAsync(cancellationToken);
         return await inner.GetCrlAsync(location, cancellationToken);
     }
+}
+
+/// <summary><see cref="IRevocationTransport"/> that passes requests on to the transport in use at that moment.</summary>
+/// <param name="current">Returns the transport to use.</param>
+public sealed class SwitchingRevocationTransport(Func<IRevocationTransport> current) : IRevocationTransport
+{
+    /// <inheritdoc />
+    public Task<byte[]> PostOcspAsync(Uri responder, byte[] request, CancellationToken cancellationToken) =>
+        current().PostOcspAsync(responder, request, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<byte[]> GetCrlAsync(Uri location, CancellationToken cancellationToken) => current().GetCrlAsync(location, cancellationToken);
 }
 
 /// <summary>

@@ -10,7 +10,7 @@ host name CertCheck connects to or looks up is resolved by its own DNS client, n
 | **Verify & Build PFX** | Paste or open a certificate, its CA chain and the private key, in any order or combination. CertCheck confirms the key matches the certificate (modulus / public key), links every certificate to its issuer by name **and signature**, detects missing, wrong, extra, duplicate and out-of-order certificates, can download missing intermediates (AIA), checks with the CA that nothing has been revoked (OCSP / CRL, on request), and builds a verified PFX with the key, certificate and chain in the correct order. |
 | **Scan Website** | Connects to `host[:port]` with OpenSSL and checks exactly what the server sends: host name match, validity, revocation (OCSP / CRL), chain order, missing intermediates, unnecessary roots, trust, enabled TLS versions (1.0–1.3), cipher and OCSP stapling (the stapled response is validated), whether the domain's CAA records allow the CA that issued the certificate (so the next renewal isn't refused), and whether the host name validates with DNSSEC. Builds a corrected chain when an intermediate is missing (not when the downloaded certificates break a path length limit). |
 | **Scan List** | Scans a saved list of `host[:port]` targets at once and shows expired, expiring, chain and connection problems at a glance: hosts that couldn't be scanned first, then the rest by days left until the certificate expires, soonest first. Opening a row shows the full Scan Website result. |
-| **Key & CSR** | Generates an RSA (2048/3072/4096) or ECDSA (P-256/P-384) key and a SHA-256 CSR with Subject Alternative Names (DNS names, wildcards, IP addresses), saved with a consistent naming scheme. |
+| **Key & CSR** | Generates an RSA (2048/3072/4096) or ECDSA (P-256/P-384) key and a SHA-256 CSR with Subject Alternative Names (DNS names, wildcards, IP addresses; internationalized names in punycode, in the Common Name too), saved with a consistent naming scheme. |
 | **Redirect Check** | Requests a URL and follows each redirect one request at a time: 3xx status and Location header, permanent vs. temporary, HTTP → HTTPS, loops, downgrades back to HTTP, the certificate of every HTTPS server (OpenSSL, like Scan Website), HSTS, and whether the chain ends at the URL you expect. **Connect to** an IP address or host name to test a redirect on a server DNS doesn't point to yet. |
 | **Email** | Checks a domain's mail records: MX, SPF (syntax, includes, the 10-lookup limit), DMARC (policy, inheritance from the organizational domain per the Public Suffix List, external report authorization), DKIM (key size measured by OpenSSL, revoked / test keys, common selectors), MTA-STS (policy downloaded over HTTPS and compared with the MX hosts) and TLS-RPT, DNSSEC (the MX records validated from the root) and DANE (each mail server's TLSA records); then connects to every mail server address on port 25 and checks STARTTLS, the certificate and whether it matches the TLSA records (mail server TLS), and on the submission ports 587 (STARTTLS) and 465 (TLS) that mail clients use. |
 | **DNS Lookup** | Any record type (A, AAAA, CNAME, MX, TXT, NS, SOA, SRV, CAA, PTR, DS, DNSKEY, TLSA) or the common set at once; reverse lookups for IP addresses; recursion, TCP and DNSSEC (DO) options; response code, AA / RA / AD flags, TTLs and timing; with DNSSEC ticked, CertCheck also validates each answer itself (**Open in DNSSEC** for the details); compare a server's answers with this computer's resolver. |
@@ -82,7 +82,9 @@ the theme, the output folder, organization fields, PFX options, recent scan targ
 keys or passwords are stored. A saved position that would put the title bar off-screen (another computer, or a monitor that's been
 removed) is ignored and the window is centered, sized to fit the screen. If the program folder is read-only
 (e.g. under `Program Files`), settings are saved to `%APPDATA%\CertCheck\settings.json` instead, and read from there
-at the next start.
+at the next start. Several copies running at the same time can share the file: each saves only the settings changed in it.
+A setting that can't be read (e.g. from a later version) gets its default without losing the others; a file that isn't
+valid JSON is kept as `CertCheck.settings.json.bad` when it is replaced.
 On macOS, nothing is ever written inside `CertCheck.app` (that would break its code signature): settings, `cacert.pem`,
 the CCADB list and the Public Suffix List are kept in `~/Library/Application Support/CertCheck` (see
 [macOS](docs/install/macos.md)).
@@ -134,7 +136,9 @@ expected, never replaces the copy in use. Hover the engine box for its state.
   don't, as in RFC 5280 and OpenSSL; when only that keeps a chain within a limit, it is a warning, because Firefox and
   Go count them). A root's limit counts, as OpenSSL, Windows and Firefox enforce it, and for a supplied root it is the
   limit of the copy clients trust (this computer's, else Mozilla's). When several supplied certificates could be the
-  issuer, every way up is tried and a path that breaks a limit isn't chosen, whatever the order. A trusted root still
+  issuer, every way up is tried and a path that breaks a limit isn't chosen, whatever the order. Of the paths that lead
+  to an equally trusted root, one without expired or explicitly distrusted certificates is chosen (e.g. the renewed
+  version of an expired intermediate), then the one valid longest. A trusted root still
   ends the chain (trusted-first, as OpenSSL does); if it breaks a limit, the error names a usable cross-signed copy that
   clients which try other paths can build the chain through instead. A cross-signed path that breaks a limit, or
   another version of a CA in the chain that would (e.g. a re-issued intermediate with a lower `pathlen`), is a warning
@@ -189,11 +193,14 @@ expected, never replaces the copy in use. Hover the engine box for its state.
     verification is repeated trusting Mozilla's copy of that root.
   * Root that this computer explicitly distrusts (in the "Disallowed" store), even if Mozilla's list still has it:
     error, "Root explicitly distrusted on this computer". Verification isn't repeated trusting it.
+  * Root that Windows trusts for other purposes only (e.g. code signing), for a server certificate: error, "Root not
+    trusted for TLS servers on this computer".
   * Server certificate or intermediate that this computer explicitly distrusts: error, "Certificate explicitly
     distrusted on this computer", even when the chain ends at a trusted root.
   * Root certificates in the chain get an "In / Not in Mozilla's root list" badge.
-* Expired, not-yet-valid and expiring-within-30-days certificates; SHA-1/MD5 signatures; RSA < 2048 bits;
-  issuers that aren't CAs or may not sign certificates; leaf without SANs or without the TLS server EKU.
+* Expired, not-yet-valid and expiring-within-30-days certificates; SHA-1/MD5 signatures (RSA-PSS too); RSA < 2048 bits;
+  issuers that aren't CAs or may not sign certificates (or, for a server certificate, whose EKU doesn't allow TLS
+  servers); leaf without SANs or without the TLS server EKU.
 * Host names (RFC 6125 rules via `X509_check_host` / `X509_check_ip_asc`).
 * An independent cross-check with OpenSSL's own path builder and verifier (`X509_verify_cert`).
 
@@ -206,17 +213,19 @@ expected, never replaces the copy in use. Hover the engine box for its state.
 
 **Revocation (OCSP / CRL)**
 * Checked like a client does: the OCSP response stapled by the server (website scan), then the OCSP responder in the
-  certificate, then its CRL and delta CRL ("Freshest CRL", used by Active Directory Certificate Services). Every
+  certificate, then its CRL and delta CRL ("Freshest CRL", used by Active Directory Certificate Services; named in
+  the certificate or in the CRL). Every
   certificate in the chain is checked except the root (or another certificate this computer trusts directly, where
   the chain ends). The cross-signed copy exports include is checked as well (for a website scan, every usable copy
   the server sends: current and within its path length limits), against the CA that cross-signed it (in the GoDaddy example,
   R1 against G2's CRL); a CRL needed twice is downloaded once. If the copy has been revoked, clients that build the chain through it refuse the chain,
   so it is an error and blocks exports that would include it. Results are kept per certificate while the inputs
   change, and are matched to where each certificate is now, so a revoked copy that moves into the chain still
-  blocks exports.
+  blocks exports. A certificate found revoked stays so when a later check can't reach the CA; only a good answer lifts it.
 * Every answer is validated with OpenSSL before it is believed:
   * OCSP: signed by the issuing CA or by a delegated responder certificate the CA issued with the OCSP-signing EKU,
-    about this exact certificate, and current (thisUpdate / nextUpdate, 5 minutes clock tolerance).
+    about this exact certificate, and current (thisUpdate / nextUpdate, 5 minutes clock tolerance; a
+    "good" answer without a nextUpdate may be at most 7 days old).
   * CRL: published and signed by the issuing CA, and not past its next update.
   * An out-of-date "good" answer is not trusted. A certificate listed as revoked counts as revoked even on an old CRL.
 * Reported as: revoked = error (with date and reason; also blocks PFX export), CA unreachable or answer invalid =
@@ -243,7 +252,7 @@ for wildcard names when published) and checks that they allow the CA that issued
 certificate's Authority Key Identifier in CCADB's list, so it works even when the server doesn't send the intermediate.
 CAs only check CAA when they issue, so a CA that isn't allowed is a warning about the next renewal, not about the
 certificate in use; the finding says which record to add. Also reported: no CAA records (info), `issue ";"` or a critical
-property CAs don't know (no CA may issue), malformed values, `accounturi` / `validationmethods` limits (shown, not
+property CAs don't know (no CA may issue), values that don't follow RFC 8659's syntax (they allow no CA), `accounturi` / `validationmethods` limits (shown, not
 verifiable), and lookups that fail (CAs may refuse to issue). Certificates from private CAs are skipped (CAA only binds
 public CAs). At most 50 names per certificate are checked; queries go to this computer's DNS servers. Not run for Scan
 List rows until a row is opened.
@@ -261,7 +270,9 @@ there is no history.
   zone on the way is checked: its DS records at the parent must match a DNSKEY that signs the zone's key set; every
   signature is verified with OpenSSL (RSA/SHA-1, RSA/SHA-256, RSA/SHA-512, ECDSA P-256 and P-384, Ed25519, Ed448) over the
   record data exactly as sent; negative answers need valid NSEC or NSEC3 proofs (including wildcards, empty
-  non-terminals and opt-out); a zone without DS must be proven unsigned by its parent.
+  non-terminals and opt-out); a zone without DS must be proven unsigned by its parent. A zone whose signatures OpenSSL
+  can't verify on this computer (RSA/SHA-1 where the system's crypto policy disables it) is **not checked**, unless its
+  signatures with another algorithm decide.
 * Results: **secure**; **not signed** (info: fine if you don't use DNSSEC); **validation fails** (error: validating
   resolvers answer SERVFAIL; the finding names the zone, key tag or record at fault, e.g. "DS 42069 at org matches no
   DNSKEY of dnssec-failed.org"); **not checked** (warning: CertCheck couldn't get or check the data. Never reported as a
@@ -296,9 +307,11 @@ there is no history.
 
 **DANE** (Email page; RFC 7672)
 * For each MX host, CertCheck validates the `_25._tcp.<host>` TLSA records and the host's addresses (through its CNAMEs,
-  for an MX host that is an alias) with DNSSEC. Senders use DANE for a host only when the domain's MX records, the
-  host's addresses and its TLSA records are all DNSSEC-secure; TLSA records outside that are reported as ignored
-  (warning). Addresses that fail validation (bogus) are an error: validating senders can't reach the host at all.
+  for an MX host that is an alias) with DNSSEC. Every sender that supports DANE uses it for a host when the domain's MX
+  records, the host's addresses and its TLSA records are all DNSSEC-secure. TLSA records are reported as ignored
+  (warning) when the host's addresses or the records themselves are unsigned. When only the MX records are unsigned,
+  each sender decides (RFC 7672 §2.2.1; current Postfix versions use DANE by default): that is a warning to sign the
+  domain, and the records aren't compared with the certificates. Addresses that fail validation (bogus) are an error: validating senders can't reach the host at all.
 * For an alias (RFC 7672 §2.2): when its CNAMEs are all signed, the expanded name's TLSA records come first, then the
   alias's own, and only an unsigned answer or a signed "none" moves on to the next name (a lookup that fails doesn't);
   when the alias's own CNAME isn't signed, DANE doesn't apply; when a signed CNAME leads to unsigned addresses, DANE
@@ -311,10 +324,11 @@ there is no history.
   server's certificate or public key, whatever its name and dates; DANE-TA (2) matches a CA certificate the server
   sends, which must issue its certificate, and the certificate must be valid for the host with the TLSA records or for
   the mail domain (RFC 7672 §3.2.2). Selectors 0 and 1 and matching types 0, 1 (SHA-256) and 2 (SHA-512) are supported
-  (OpenSSL); PKIX usages (0, 1) aren't used by SMTP and are reported as such.
+  (OpenSSL); PKIX usages (0, 1) aren't used by SMTP and are reported as such. For DANE-TA only the certificates the
+  server sends count, so a cross-signed root it sends matches even when this computer trusts its own copy of that root.
 * Not ranked by the MTA-STS mode (senders that use DANE, such as Postfix and Exchange Online, hold the mail on these):
-  a certificate that matches no record (error, with the certificate's `3 1 1` value to publish), no STARTTLS for a host
-  with TLSA records (error), and a TLSA lookup that fails for a host where DANE applies (bogus, or SERVFAIL for the
+  a certificate that matches no record (error, with the certificate's `3 1 1` value to publish), no STARTTLS, a refused
+  STARTTLS or a failed TLS handshake for a host with TLSA records (error), and a TLSA lookup that fails for a host where DANE applies (bogus, or SERVFAIL for the
   TLSA name or a zone on the way to it: error; no answer at all, or REFUSED and other errors that come from the DNS
   server rather than the zone, which may be this network: warning). Also: only
   whole-certificate records (`x 0 x`, which change with every renewal; warning), only records SMTP can't use (warning),
@@ -340,34 +354,42 @@ there is no history.
 * **Expected final URL** (optional): compared with where the chain ends (scheme, host, port, path and query; the
   fragment is ignored). Without a scheme, only host and path are compared.
 * **Scan server** opens an HTTPS request's server on the Scan Website page (by IP address with the SNI name when DNS
-  was bypassed) for the full certificate, revocation and protocol checks.
+  was bypassed, also when that connection failed) for the full certificate, revocation and protocol checks.
 
 **Email**
 * **MX**: every mail server must resolve; MX targets that are CNAMEs (RFC 2181 §10.3, warning) or IP addresses
   (error) are flagged; no MX falls back to the A record (warning); a null MX (`0 .`, RFC 7505) means the domain takes
-  no mail. Microsoft 365, Google Workspace, Proofpoint, Mimecast and others are recognized from the MX hosts.
+  no mail. The first 32 MX records are checked, here and by the other checks; a finding names the rest. Microsoft 365, Google Workspace, Proofpoint, Mimecast and others are recognized from the MX hosts.
 * **SPF** (RFC 7208): exactly one `v=spf1` record; every term's syntax (unknown mechanisms, bad IPv4 / IPv6 ranges,
   duplicate modifiers); `include:` and `redirect=` are followed (loops detected) and the DNS-lookup terms (include, a,
   mx, ptr, exists, redirect) are counted across the whole tree against the limit of 10, and the a, mx and exists terms
   that find nothing against the limit of 2 (error); includes without an SPF record (permerror); `+all`, an include that ends with it, or a range with prefix length 0 such as `ip4:0.0.0.0/0` (error);
   `?all` / no `all` (warning), `~all` (info); `ptr` (deprecated); terms after `all` (never used, so not counted);
-  macros. The include tree is shown with each record's lookup count.
+  macros (their syntax; what they expand to can't be checked). When a `redirect=` can't be followed, the default result is
+  unknown rather than "no `all`". A record that starts with a space is an error, since receivers ignore it. The include tree is shown with each record's lookup count.
 * **DMARC** (RFC 7489): `_dmarc.<domain>`, or, when it has none, the record of its organizational domain (its
   `sp=` applies). The organizational domain is the name registered under a public suffix, found with the
   [Public Suffix List](https://publicsuffix.org/) as receivers do: `_dmarc.example.co.uk` for `mail.example.co.uk`,
   never `_dmarc.co.uk`. Exactly one record starting with `v=DMARC1`; `p=none` (warning: monitoring only), `quarantine`
   / `reject` (OK); `pct` below 100, `sp=none` under an enforced policy, invalid tags and values; no `rua=` (info).
+  With an invalid `p=`, `sp=` or `np=` the policy isn't called enforced: receivers then act as if it were `p=none`, or
+  ignore the record when it has no valid `rua=`. Test mode (`t=y`, RFC 9989) is a warning, as receivers that know it
+  apply the policy one level lower.
   Report addresses in another organizational domain are checked for the `<domain>._report._dmarc.<destination>`
-  authorization record; without it, receivers drop the reports.
+  authorization record; without it, receivers drop the reports. At most 20 such domains are looked up; a finding names
+  the rest.
 * **DKIM** (RFC 6376): `<selector>._domainkey.<domain>` for the selectors you enter (from the `s=` of a message's
   DKIM-Signature header), or 27 selectors common mail services use (`selector1/2` for Microsoft 365, `google`, `k1`,
   `s1/s2`…). CNAMEs (as Microsoft 365 publishes) are followed. The key in `p=` is decoded by OpenSSL to measure it:
   under 1024 bits is an error and 1024 a warning (RFC 8301); Ed25519 keys (RFC 8463) are accepted. Revoked keys (empty
-  `p=`), testing mode (`t=y`), SHA-1-only `h=`, wrong `v=` / `s=` and damaged base64 are reported.
+  `p=`), testing mode (`t=y`), `h=` without SHA-256 (error: no signature can pass), repeated tags, wrong
+  `v=` / `s=` and damaged base64 are reported. Common selectors that couldn't be looked up are reported as such, not as
+  missing.
 * **MTA-STS** (RFC 8461): the `_mta-sts` record and its `id=`; the policy is downloaded from
   `https://mta-sts.<domain>/.well-known/mta-sts.txt` (OpenSSL; an invalid certificate or a redirect makes senders ignore
   it), its version / mode / max_age / mx lines are checked, and every MX host must match an `mx:` pattern (error in
-  enforce mode, warning in testing mode). Not configured is info: it's optional.
+  enforce mode, warning in testing mode). A version or mode in the wrong case (`v=stsv1`,
+  `mode: Enforce`) is a warning and counts as not enforce, since some senders ignore it. Not configured is info: it's optional.
 * **TLS-RPT** (RFC 8460): `_smtp._tls` with `v=TLSRPTv1` and `rua=` (mailto: or https:).
 * **Mail server TLS** (RFC 3207, RFC 8461): CertCheck connects to every IP address of every MX host on port 25 (at most
   16 addresses per host, six connections at a time), reads the greeting, sends `EHLO` and `STARTTLS` and checks the TLS
@@ -401,7 +423,8 @@ there is no history.
   name is resolved first; with a specific server, CertCheck reports exactly what that server answered.
 * DNS Lookup reports NXDOMAIN, SERVFAIL, REFUSED and timeouts, whether the server offers recursion, and, with recursion
   turned off, whether it is authoritative (AA flag), so it can test a zone's own name servers. **Compare with system
-  resolver** asks both and lists records only one of them returned (TTLs are ignored).
+  resolver** asks both and lists records only one of them returned (TTLs are ignored, and case only in host names), and
+  the types the system resolver didn't answer.
 * **Copy** on each page puts a plain-text report on the clipboard (dig-style for DNS Lookup) for tickets and e-mail.
 
 ## DNS resolution
@@ -417,8 +440,8 @@ system's resolver and DNS cache are not used.
   query.
 * A name without dots (e.g. `intranet`) is tried with this computer's DNS search suffixes first (each adapter's DNS
   suffix or the resolv.conf search list, then the computer's primary DNS domain), then as it is, like Windows does.
-* IPv4 addresses are tried before IPv6; when an address doesn't accept the connection within 5 seconds, the next one
-  is tried.
+* IPv4 addresses are tried before IPv6; when an address doesn't accept the connection within 5 seconds (10 seconds
+  for website scans, redirect checks, MTA-STS policy downloads and mail server checks), the next one is tried.
 * Behind a proxy, only the proxy's name is resolved by CertCheck; the proxy resolves the destination.
 * **Not used:** the `hosts` file. A name that only exists there won't resolve; use **Connect to** (Redirect Check) or
   scan the IP address with an SNI name (Scan Website) instead.
@@ -499,7 +522,7 @@ bundle), and sockets. DNS queries use the DnsClient library (Apache 2.0, no depe
 dotnet test
 ```
 
-* **Core (1067 tests)**: PEM parsing, certificate and key details, key matching, chain analysis (correct, shuffled,
+* **Core (1317 tests)**: PEM parsing, certificate and key details, key matching, chain analysis (correct, shuffled,
   missing, wrong-version intermediate, unrelated, duplicate, expired, expiring, not-yet-valid, non-CA issuer,
   private root, cross-signed root, self-signed, host names), input parsing, AIA fetching (DER, PEM, PKCS#7),
   PFX building in both profiles, CSR generation and file naming, revocation (OCSP good / revoked / unknown, delegated
@@ -535,7 +558,7 @@ dotnet test
   matching or a different certificate, no STARTTLS, or nothing on the port. The submission ports run against local
   STARTTLS and TLS servers (expired or mismatched certificates, no STARTTLS, a port closed on every server or on one, a
   listener that accepts and drops connections), with port 25 open or blocked.
-* **App (191 tests)**: view models (verify, fetch, revocation, export, scan with CAA and DNSSEC, scan list, generate, redirect, email,
+* **App (223 tests)**: view models (verify, fetch, revocation, export, scan with CAA and DNSSEC, scan list, generate, redirect, email,
   DNS lookup, DNSSEC, shared recent DNS servers, settings) and headless rendering of
   every page in light and dark themes, failing on any binding error. Set `CERTCHECK_SCREENSHOTS=<folder>` to save
   PNG screenshots of each page.

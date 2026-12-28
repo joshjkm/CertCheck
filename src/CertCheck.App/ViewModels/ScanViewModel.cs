@@ -805,8 +805,8 @@ public sealed partial class ScanViewModel : ViewModelBase
             return;
         }
 
-        await _platform.CopyTextAsync(CertificateExporter.ToPemBundle(_result.ServedCertificates));
-        Status = "The certificates exactly as sent by the server were copied to the clipboard.";
+        Status = await _platform.TryCopyTextAsync(CertificateExporter.ToPemBundle(_result.ServedCertificates),
+            "The certificates exactly as sent by the server were copied to the clipboard.");
     }
 
     /// <summary>
@@ -933,8 +933,8 @@ public sealed partial class ScanViewModel : ViewModelBase
     {
         if (CorrectedChainPem is not null)
         {
-            await _platform.CopyTextAsync(CorrectedChainPem);
-            Status = "Corrected chain copied to the clipboard.";
+            Status = await _platform.TryCopyTextAsync(CorrectedChainPem,
+                "Corrected chain copied to the clipboard.");
         }
     }
 

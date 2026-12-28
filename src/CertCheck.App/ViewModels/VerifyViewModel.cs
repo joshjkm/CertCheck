@@ -51,6 +51,8 @@ public sealed partial class VerifyViewModel : ViewModelBase
     /// </summary>
     private string? _autoFriendlyName;
     private ChainAnalysis? _analysis;
+    /// <summary>The inputs of the analysis shown; exports wait while they differ from the boxes.</summary>
+    private InputSnapshot? _analyzedInputs;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="VerifyViewModel"/> class with the export options last used.
@@ -270,12 +272,23 @@ public sealed partial class VerifyViewModel : ViewModelBase
         IsKeyEncrypted = new[] { CertificateText, ChainText, KeyText }
             .SelectMany(PemParser.Parse)
             .Any(b => b.Kind == PemKind.EncryptedPrivateKey);
+
+        // The status line describes the previous certificates (while a check runs, it shows the progress).
+        if (!IsFetching && !IsCheckingRevocation)
+        {
+            FetchStatus = null;
+        }
+
         InputsChanged();
     }
 
-    /// <summary>Schedules an automatic analysis when <see cref="AutoAnalyze"/> is on.</summary>
+    /// <summary>
+    /// Holds exports back until the new inputs are analyzed, and schedules an automatic analysis when
+    /// <see cref="AutoAnalyze"/> is on.
+    /// </summary>
     private void InputsChanged()
     {
+        BuildPfxCommand.NotifyCanExecuteChanged();
         if (AutoAnalyze)
         {
             ScheduleAnalysis();
@@ -333,7 +346,9 @@ public sealed partial class VerifyViewModel : ViewModelBase
             var outcome = await Task.Run(() => RunAnalysis(snapshot, _trustStore(), cancellation.Token));
             if (version == _analysisVersion)
             {
+                _analyzedInputs = snapshot;
                 Apply(outcome);
+                BuildPfxCommand.NotifyCanExecuteChanged();
             }
         }
         catch (Exception ex)
@@ -686,6 +701,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
     private void ResetResults()
     {
         _analysis = null;
+        _analyzedInputs = null;
         _lastOutcome = null;
         IsBusy = false;
         CanCheckRevocation = false;
@@ -760,7 +776,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
         {
             picked = await _platform.OpenFilesAsync("Open certificate, chain or private key files");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
             // The picker itself failed (e.g. a folder that can't be listed).
             InputMessage = ex.Message;
@@ -920,10 +936,11 @@ public sealed partial class VerifyViewModel : ViewModelBase
                 _downloaded.Add(fingerprint);
             }
 
+            var edited = !SameCertificatesAndKey(snapshot);
             ChainText = AppendBlocks(ChainText, pems.Select(p => $"# Downloaded by CertCheck (AIA): {p.DisplayName}\n{p.Pem}"));
             FetchStatus = $"Downloaded and verified {VerdictViewModel.Plural(pems.Count, "certificate")}: " +
                           string.Join(", ", pems.Select(p => p.DisplayName)) +
-                          (reachedTrusted ? ". The chain now reaches a trusted root." : ".");
+                          (reachedTrusted && !edited ? ". The chain now reaches a trusted root." : ".");
             await AnalyzeAsync();
         }
         catch (Exception) when (Replaced())
@@ -983,12 +1000,15 @@ public sealed partial class VerifyViewModel : ViewModelBase
                 return;
             }
 
-            foreach (var result in report.Results)
+            var results = report.Results.Select(KeepRevoked).ToList();
+            foreach (var result in results)
             {
                 _revocation[result.Fingerprint] = result;
             }
 
-            FetchStatus = DescribeRevocation(report);
+            FetchStatus = SameCertificatesAndKey(snapshot)
+                ? DescribeRevocation(results)
+                : "The certificates changed while revocation was being checked. Check again.";
             if (_lastOutcome is not null)
             {
                 Apply(_lastOutcome);
@@ -1017,23 +1037,33 @@ public sealed partial class VerifyViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Summarizes a revocation report for the status line: what was revoked, what couldn't be confirmed, or all clear.
+    /// Returns a new result, or the kept one when that says revoked and the new check couldn't tell (e.g. offline): only
+    /// a good answer lifts it (a certificate hold can be removed).
     /// </summary>
-    private static string DescribeRevocation(RevocationReport report)
+    private RevocationResult KeepRevoked(RevocationResult result) =>
+        result.Status is RevocationStatus.Unknown or RevocationStatus.NotChecked &&
+        _revocation.GetValueOrDefault(result.Fingerprint) is { Status: RevocationStatus.Revoked } revoked
+            ? revoked with { IsCrossSigned = result.IsCrossSigned, IsEndEntity = result.IsEndEntity }
+            : result;
+
+    /// <summary>
+    /// Summarizes revocation results for the status line: what was revoked, what couldn't be confirmed, or all clear.
+    /// </summary>
+    private static string DescribeRevocation(IReadOnlyList<RevocationResult> results)
     {
-        var revoked = report.Results.Where(r => r.Status == RevocationStatus.Revoked).Select(r => r.DisplayName).ToList();
+        var revoked = results.Where(r => r.Status == RevocationStatus.Revoked).Select(r => r.DisplayName).ToList();
         if (revoked.Count > 0)
         {
             return $"Revoked by the CA: {string.Join(", ", revoked)}. See the findings below.";
         }
 
-        var unknown = report.Results.Count(r => r.Status == RevocationStatus.Unknown);
+        var unknown = results.Count(r => r.Status == RevocationStatus.Unknown);
         if (unknown > 0)
         {
             return $"The revocation status of {VerdictViewModel.Plural(unknown, "certificate")} could not be confirmed. See the findings below.";
         }
 
-        return report.Results.Count > 0 && report.Results.All(r => r.Status == RevocationStatus.Good)
+        return results.Count > 0 && results.All(r => r.Status == RevocationStatus.Good)
             ? "Checked with the CAs: no certificate in the chain has been revoked."
             : "Revocation check complete. See the findings below.";
     }
@@ -1051,15 +1081,21 @@ public sealed partial class VerifyViewModel : ViewModelBase
         }
 
         var certificates = _analysis.IssuerCertificates(IncludeRoot).Prepend(_analysis.Chain[0].Certificate);
-        await _platform.CopyTextAsync(CertificateExporter.ToPemBundle(certificates));
-        FetchStatus = "Chain copied to the clipboard in the correct order (certificate first).";
+        FetchStatus = await _platform.TryCopyTextAsync(CertificateExporter.ToPemBundle(certificates),
+            "Chain copied to the clipboard in the correct order (certificate first).");
     }
 
     /// <summary>Lets the user choose the folder the PFX is saved in.</summary>
     [RelayCommand]
     private async Task BrowseOutputFolderAsync()
     {
-        var folder = await _platform.PickFolderAsync("Choose where to save the PFX", OutputFolder);
+        var (folder, pickProblem) = await _platform.TryPickFolderAsync("Choose where to save the PFX", OutputFolder);
+        if (pickProblem is not null)
+        {
+            ExportSucceeded = false;
+            ExportMessage = pickProblem;
+        }
+
         if (!string.IsNullOrEmpty(folder))
         {
             OutputFolder = folder;
@@ -1077,9 +1113,21 @@ public sealed partial class VerifyViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Returns whether nothing blocks an export, no export is running and the password is acceptable.
+    /// Returns whether nothing blocks an export, the analysis shown is of the inputs as they are now, no export is
+    /// running and the password is acceptable.
     /// </summary>
-    private bool CanBuildPfx() => ExportBlockedReason is null && !IsExporting && PasswordProblem is null;
+    private bool CanBuildPfx() => ExportBlockedReason is null && IsAnalysisCurrent && !IsExporting && PasswordProblem is null;
+
+    /// <summary>
+    /// Gets a value indicating whether the analysis shown is of the certificates, key and passphrase in the boxes now. The
+    /// host names don't affect an export.
+    /// </summary>
+    private bool IsAnalysisCurrent =>
+        _analyzedInputs is { } analyzed && SameCertificatesAndKey(analyzed) && analyzed.Passphrase == KeyPassphrase;
+
+    /// <summary>Returns whether the certificate, chain and key boxes still hold what they held at an earlier moment.</summary>
+    private bool SameCertificatesAndKey(InputSnapshot inputs) =>
+        inputs.Certificate == CertificateText && inputs.Chain == ChainText && inputs.Key == KeyText;
 
     /// <summary>
     /// Builds the PFX (and the PEM files when asked) from the inputs, clears the passwords and saves the export options
@@ -1095,6 +1143,13 @@ public sealed partial class VerifyViewModel : ViewModelBase
             return;
         }
 
+        if (!IsAnalysisCurrent)
+        {
+            ExportSucceeded = false;
+            ExportMessage = "The certificates or key changed. Analyze them first.";
+            return;
+        }
+
         var snapshot = Snapshot();
         var password = PfxPassword;
         var friendlyName = FriendlyName.Trim();
@@ -1103,12 +1158,14 @@ public sealed partial class VerifyViewModel : ViewModelBase
         var folder = string.IsNullOrWhiteSpace(OutputFolder) ? AppSettings.DefaultOutputFolder : OutputFolder.Trim();
         var writePem = WritePemFiles;
         var trustStore = _trustStore();
+        var time = DateTime.Now;
+        var written = new WrittenFiles(folder, time);
 
         IsExporting = true;
         ExportMessage = null;
         try
         {
-            var result = await Task.Run(() => Export(snapshot, trustStore, password, friendlyName, includeRoot, compatibility, folder, writePem));
+            var result = await Task.Run(() => Export(snapshot, trustStore, password, friendlyName, includeRoot, compatibility, folder, writePem, time));
             ExportSucceeded = true;
             LastExportFolder = result.Folder;
             ExportMessage = $"Saved {Path.GetFileName(result.PfxPath)} — contains the private key, the certificate and " +
@@ -1124,7 +1181,9 @@ public sealed partial class VerifyViewModel : ViewModelBase
         catch (Exception ex)
         {
             ExportSucceeded = false;
-            ExportMessage = $"The PFX was not created: {ex.Message}";
+            ExportMessage = written.Describe() is { Length: > 0 } partial
+                ? $"The export did not finish: {ex.Message}{partial}"
+                : $"The PFX was not created: {ex.Message}";
         }
         finally
         {
@@ -1144,13 +1203,14 @@ public sealed partial class VerifyViewModel : ViewModelBase
     /// <param name="compatibility">The PFX encryption.</param>
     /// <param name="folder">The folder the files are written in.</param>
     /// <param name="writePem">Whether PEM files are also written.</param>
+    /// <param name="localTime">The local time in the file names, or null for the current time.</param>
     /// <returns>The files written and the PFX as read back.</returns>
     /// <exception cref="InvalidOperationException">
     /// There is no usable private key, the key doesn't match or the chain is incomplete, or a certificate of the chain
     /// is no longer in the inputs.
     /// </exception>
     internal static ExportResult Export(InputSnapshot snapshot, ITrustStore trustStore, string password, string friendlyName,
-        bool includeRoot, PfxCompatibility compatibility, string folder, bool writePem)
+        bool includeRoot, PfxCompatibility compatibility, string folder, bool writePem, DateTime? localTime = null)
     {
         using var parsed = InputParser.Parse(snapshot.Certificate, snapshot.Chain, snapshot.Key, snapshot.Passphrase);
         if (parsed.PrivateKey is null)
@@ -1184,6 +1244,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
         {
             OutputFolder = folder,
             WritePemFiles = writePem,
+            LocalTime = localTime,
             Pfx = new PfxRequest
             {
                 Certificate = leaf,

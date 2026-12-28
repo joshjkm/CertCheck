@@ -1,8 +1,10 @@
 using Avalonia;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Logging;
+using Avalonia.LogicalTree;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -646,6 +648,83 @@ public sealed class UiTests : IDisposable
         MainWindowViewModel.ApplyTheme("Dark");
         Pump();
         Capture(window, "dns-result-dark");
+        _sink.AssertClean();
+    }
+
+    /// <summary>
+    /// Verifies that the DNS server boxes keep their text when a lookup moves that server to the top of the shared list,
+    /// or drops it from the list: an emptied box would send the next query to the system resolver.
+    /// </summary>
+    [AvaloniaFact]
+    public async Task DnsServerBoxes_KeepTheirTextWhenTheListChanges()
+    {
+        using var dns = new TestDnsServer(new TestZone().A("www.example.test", "192.0.2.10"));
+        var (window, vm) = Open();
+        vm.DnsHistory.Remember(dns.Address);
+        vm.DnsHistory.Remember("192.0.2.1");
+        vm.SelectedNav = vm.NavItems.Single(n => n.Page == vm.Email);
+        Pump();
+        vm.SelectedNav = vm.NavItems.Single(n => n.Page == vm.Dns);
+        Pump();
+        ComboBox Box<T>() where T : Control =>
+            window.GetVisualDescendants().OfType<T>().Single().GetVisualDescendants().OfType<ComboBox>().Single(c => c.IsEditable);
+        var box = Box<DnsLookupView>();
+        var emailBox = Box<EmailView>();
+
+        box.SelectedIndex = 1;
+        emailBox.GetVisualDescendants().OfType<TextBox>().First().Text = dns.Address;
+        Pump();
+        Assert.Equal(dns.Address, vm.Dns.DnsServer.Text);
+        Assert.Equal(dns.Address, vm.Email.DnsServer.Text);
+
+        vm.Dns.Name = "www.example.test";
+        var lookup = vm.Dns.LookupCommand.ExecuteAsync(null);
+        await WaitUntil(() => lookup.IsCompleted);
+        Pump();
+        Assert.Equal([dns.Address, "192.0.2.1"], vm.DnsHistory.Servers);
+        Assert.Equal(dns.Address, box.Text);
+        Assert.Equal(dns.Address, vm.Dns.DnsServer.Server);
+        Assert.Equal(dns.Address, emailBox.Text);
+        Assert.Equal(dns.Address, vm.Email.DnsServer.Server);
+
+        for (var i = 1; i <= DnsServerHistory.MaxEntries; i++)
+        {
+            vm.DnsHistory.Remember($"192.0.2.{i}");
+        }
+
+        Pump();
+        Assert.DoesNotContain(dns.Address, vm.DnsHistory.Servers);
+        Assert.Equal(dns.Address, box.Text);
+        Assert.Equal(dns.Address, vm.Dns.DnsServer.Server);
+        _sink.AssertClean();
+    }
+
+    /// <summary>
+    /// Verifies that screen readers get a name for every navigation entry, text box and drop-down, also the ones shown only
+    /// in some states (e.g. passphrases).
+    /// </summary>
+    [AvaloniaFact]
+    public void NavigationAndInputs_HaveAccessibleNames()
+    {
+        var (window, vm) = Open();
+        foreach (var nav in vm.NavItems)
+        {
+            vm.SelectedNav = nav;
+            Pump();
+        }
+
+        static string Name(Control control) => ControlAutomationPeer.CreatePeerForElement(control).GetName();
+        var navigation = window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Classes.Contains("nav"));
+        Assert.Equal(vm.NavItems.Select(n => n.Title), navigation.GetVisualDescendants().OfType<ListBoxItem>().Select(Name));
+
+        // The logical tree has the inputs that aren't shown, the visual tree those inside templates.
+        var inputs = window.GetLogicalDescendants().OfType<Control>().Concat(window.GetVisualDescendants().OfType<Control>())
+            .Where(c => c is TextBox or ComboBox or ListBox).Distinct().ToList();
+        Assert.Contains(inputs, c => c is TextBox { PasswordChar: not '\0' });
+        Assert.Contains(inputs, c => c.Name == "PART_EditableTextBox");
+        var unnamed = inputs.Where(c => string.IsNullOrWhiteSpace(Name(c)))
+            .Select(c => $"{c.GetType().Name} {c.Name} on {c.FindLogicalAncestorOfType<UserControl>()?.GetType().Name}: {(c as TextBox)?.PlaceholderText}");
+        Assert.Empty(unnamed);
         _sink.AssertClean();
     }
 

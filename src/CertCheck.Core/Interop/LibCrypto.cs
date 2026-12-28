@@ -175,10 +175,13 @@ internal static unsafe partial class LibCrypto
     /// <summary>Reads one PEM certificate from a BIO.</summary>
     /// <param name="bio">The BIO to read from.</param>
     /// <param name="x">Zero, so a new object is allocated.</param>
-    /// <param name="cb">Passphrase callback; zero for none.</param>
-    /// <param name="u">Callback argument; zero for none.</param>
+    /// <param name="cb">Passphrase callback; zero for OpenSSL's default callback.</param>
+    /// <param name="passphrase">
+    /// The NUL-terminated passphrase the default callback uses for a block with encryption headers. With zero, the
+    /// default callback prompts on the console, so a buffer (possibly empty) is always passed.
+    /// </param>
     /// <returns>An owning handle, invalid when no certificate could be read.</returns>
-    [LibraryImport(Lib)] internal static partial X509Handle PEM_read_bio_X509(BioHandle bio, nint x, nint cb, nint u);
+    [LibraryImport(Lib)] internal static partial X509Handle PEM_read_bio_X509(BioHandle bio, nint x, nint cb, byte* passphrase);
     /// <summary>Reads one PEM certificate signing request from a BIO.</summary>
     /// <param name="bio">The BIO to read from.</param>
     /// <param name="x">Zero, so a new object is allocated.</param>
@@ -315,6 +318,14 @@ internal static unsafe partial class LibCrypto
     /// <returns>1 when the signature is valid, 0 when it is not, negative on error.</returns>
     [LibraryImport(Lib)] internal static partial int X509_verify(X509Handle x, EvpPkeyHandle key);
     /// <summary>
+    /// Determines whether a certificate is self-signed: same subject and issuer, matching key identifiers, and a key of
+    /// the signature algorithm's type.
+    /// </summary>
+    /// <param name="x">The certificate.</param>
+    /// <param name="verifySignature">1 to verify the signature too, 0 not to.</param>
+    /// <returns>1 when it is self-signed, 0 when it is not, negative on error.</returns>
+    [LibraryImport(Lib)] internal static partial int X509_self_signed(X509Handle x, int verifySignature);
+    /// <summary>
     /// Checks whether <paramref name="issuer"/> could have issued <paramref name="subject"/>: names, key identifiers
     /// and key usage. The signature is not checked.
     /// </summary>
@@ -387,6 +398,17 @@ internal static unsafe partial class LibCrypto
     /// <param name="x">The certificate.</param>
     /// <returns>The NID, or 0 (<c>NID_undef</c>) when unknown.</returns>
     [LibraryImport(Lib)] internal static partial int X509_get_signature_nid(X509Handle x);
+    /// <summary>
+    /// Returns the details of a certificate's signature, including the digest of an RSA-PSS signature, which is a
+    /// parameter of its algorithm.
+    /// </summary>
+    /// <param name="x">The certificate.</param>
+    /// <param name="digestNid">Receives the digest's NID, or 0 (<c>NID_undef</c>) when there is none.</param>
+    /// <param name="keyNid">Receives the NID of the key algorithm; may be null.</param>
+    /// <param name="securityBits">Receives the security strength in bits; may be null.</param>
+    /// <param name="flags">Receives the <c>X509_SIG_INFO_*</c> flags; may be null.</param>
+    /// <returns>1 when the details are valid, 0 otherwise.</returns>
+    [LibraryImport(Lib)] internal static partial int X509_get_signature_info(X509Handle x, int* digestNid, int* keyNid, int* securityBits, uint* flags);
     /// <summary>Computes a digest (fingerprint) of the DER encoding of a certificate.</summary>
     /// <param name="x">The certificate.</param>
     /// <param name="md">The digest, e.g. from <see cref="EVP_sha256"/>.</param>
@@ -1012,10 +1034,13 @@ internal static unsafe partial class LibCrypto
     /// <summary>Reads one PEM CRL from a BIO.</summary>
     /// <param name="bio">The BIO to read from.</param>
     /// <param name="x">Zero, so a new object is allocated.</param>
-    /// <param name="cb">Passphrase callback; zero for none.</param>
-    /// <param name="u">Callback argument; zero for none.</param>
+    /// <param name="cb">Passphrase callback; zero for OpenSSL's default callback.</param>
+    /// <param name="passphrase">
+    /// The NUL-terminated passphrase the default callback uses for a PEM block marked as encrypted. With zero, it
+    /// prompts on the console, so a buffer (possibly empty) is always passed.
+    /// </param>
     /// <returns>An owning handle, invalid when no CRL could be read.</returns>
-    [LibraryImport(Lib)] internal static partial X509CrlHandle PEM_read_bio_X509_CRL(BioHandle bio, nint x, nint cb, nint u);
+    [LibraryImport(Lib)] internal static partial X509CrlHandle PEM_read_bio_X509_CRL(BioHandle bio, nint x, nint cb, byte* passphrase);
     /// <summary>Frees a CRL.</summary>
     /// <param name="crl">The CRL; zero is ignored.</param>
     [LibraryImport(Lib)] internal static partial void X509_CRL_free(nint crl);

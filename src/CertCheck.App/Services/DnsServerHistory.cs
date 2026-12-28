@@ -34,6 +34,15 @@ public sealed class DnsServerHistory
     /// <summary>Gets the recently used servers in their canonical form, most recent first.</summary>
     public ObservableCollection<string> Servers { get; } = [];
 
+    /// <summary>
+    /// Occurs before <see cref="Servers"/> is updated. A drop-down bound to the list drops its selection, and with it the
+    /// text of its box, when that server moves or is removed.
+    /// </summary>
+    public event Action? Updating;
+
+    /// <summary>Occurs after <see cref="Servers"/> was updated.</summary>
+    public event Action? Updated;
+
     /// <summary>Gets a description of the system resolver, e.g. <c>System resolver (10.0.0.1, 10.0.0.2)</c>.</summary>
     public string SystemDescription => _systemDescription.Value;
 
@@ -70,7 +79,20 @@ public sealed class DnsServerHistory
 
         _settings.Save();
 
-        // Update in place so open drop-downs, and the text typed in them, are not disturbed.
+        Updating?.Invoke();
+        try
+        {
+            MoveToTop(text);
+        }
+        finally
+        {
+            Updated?.Invoke();
+        }
+    }
+
+    /// <summary>Moves a server to the top of <see cref="Servers"/>, adding it if needed, and trims the list.</summary>
+    private void MoveToTop(string text)
+    {
         var existing = Servers.ToList().FindIndex(s => string.Equals(s, text, StringComparison.OrdinalIgnoreCase));
         if (existing > 0)
         {

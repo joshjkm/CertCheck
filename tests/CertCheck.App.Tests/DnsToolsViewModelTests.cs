@@ -168,6 +168,10 @@ public sealed class DnsToolsViewModelTests : IDisposable
         Assert.True(vm.Responses[0].DnssecIsError);
         Assert.Contains("The signature expired.", vm.Responses[0].DnssecText);
         Assert.Equal(Severity.Error, vm.Verdict!.Severity);
+
+        // The copied text says so too.
+        await vm.CopyResultsCommand.ExecuteAsync(null);
+        Assert.Contains($"[Error] {vm.Findings[0].Title}", _platform.Clipboard);
     }
 
     /// <summary>Verifies that answers aren't DNSSEC validated without the option or with recursion off.</summary>
@@ -368,6 +372,50 @@ public sealed class DnsToolsViewModelTests : IDisposable
         Assert.True(vm.Responses[1].HasServerLabel);
         Assert.Contains(vm.Findings, f => f.Finding.Code == FindingCode.DnsAnswersDiffer);
         Assert.Equal(Severity.Warning, vm.Verdict!.Severity);
+    }
+
+    /// <summary>
+    /// Verifies that the verdict claims the same answers only when the comparison server gave them, not when it was silent.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DnsLookup_ClaimsTheSameAnswersOnlyWhenBothServersAnswered(bool silent)
+    {
+        using var other = new TestDnsServer(new TestZone().A("www.example.test", "127.0.0.1")) { Silent = silent };
+        DnsResolverFactory factory = (options, ct) =>
+            DnsClientResolver.CreateAsync(options.Server is null ? options with { Server = other.Address } : options, ct);
+        var vm = new DnsLookupViewModel(_platform, History(), factory) { Name = "www.example.test", CompareWithSystem = true };
+        vm.Timeout = silent ? TimeSpan.FromMilliseconds(300) : vm.Timeout;
+        vm.SelectedType = vm.TypeOptions.Single(t => t.Title == "A");
+        vm.DnsServer.Text = _dns.Address;
+
+        await vm.LookupCommand.ExecuteAsync(null);
+
+        Assert.Equal(silent ? Severity.Warning : Severity.Ok, vm.Verdict!.Severity);
+        Assert.Equal(!silent, vm.Verdict.Summary.Contains("same answers"));
+        Assert.Equal(silent, vm.Verdict.Headline.StartsWith("No answer from ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Verifies that a hop whose connection to the Connect to server failed is still scanned on that server, not on the one in
+    /// DNS.
+    /// </summary>
+    [Fact]
+    public async Task RedirectCheck_ScansTheConnectToServer_WhenTheConnectionFailed()
+    {
+        var target = ClosedPort.Target();
+        var vm = new RedirectCheckViewModel(_platform, History(), () => Pki.TrustStore())
+        {
+            Url = $"https://www.example.test:{target.Split(':')[1]}/", ConnectTo = "127.0.0.1",
+        };
+        (string Target, string? Sni)? scanned = null;
+        vm.ScanHandler = (address, sni) => scanned = (address, sni);
+        await vm.CheckCommand.ExecuteAsync(null);
+
+        vm.ScanHopCommand.Execute(Assert.Single(vm.Hops));
+
+        Assert.Equal((target, "www.example.test"), scanned);
     }
 
     /// <summary>Verifies that with DNSSEC validation available, the Email page adds DNSSEC and DANE cards.</summary>

@@ -17,6 +17,11 @@ public sealed record MailServer(int Preference, string Host, IReadOnlyList<strin
 public sealed class MxAnalyzer(IDnsResolver resolver)
 {
     /// <summary>
+    /// The most MX records whose hosts are checked, in preference order, which bounds the check's time.
+    /// </summary>
+    public const int MaxHosts = 32;
+
+    /// <summary>
     /// MX host names of well-known mail services. A suffix that starts with a dot matches any name ending in it; any
     /// other matches only that exact name.
     /// </summary>
@@ -42,7 +47,7 @@ public sealed class MxAnalyzer(IDnsResolver resolver)
 
     /// <summary>The result of the MX check.</summary>
     /// <param name="Section">The MX section of the report.</param>
-    /// <param name="Servers">The mail servers, in MX preference order.</param>
+    /// <param name="Servers">The mail servers checked (at most <see cref="MaxHosts"/>), in MX preference order.</param>
     /// <param name="Provider">The mail service of the first recognized MX host, or null when none is known.</param>
     /// <param name="DomainMissing">True when the domain does not exist (NXDOMAIN); the other checks are then
     /// skipped.</param>
@@ -120,7 +125,8 @@ public sealed class MxAnalyzer(IDnsResolver resolver)
             return new Result(section with { Summary = mx.Count == 1 ? "Null MX (no mail)" : "Invalid", Records = records, Findings = findings }, [], null, false);
         }
 
-        var lookups = mx.Select(async record =>
+        var skipped = mx.Skip(MaxHosts).Select(r => r.Target!).ToList();
+        var lookups = mx.Take(MaxHosts).Select(async record =>
         {
             var host = record.Target!;
             if (DnsServerAddress.TryParseAddress(host, out _))
@@ -175,13 +181,22 @@ public sealed class MxAnalyzer(IDnsResolver resolver)
         if (findings.All(f => f.Severity < Severity.Error))
         {
             findings.Insert(0, new Finding(Severity.Ok, FindingCode.MxFound,
-                servers.Count == 1 ? "1 mail server, and it resolves" : $"{servers.Count} mail servers, all resolve",
-                $"Mail for {domain} is delivered to {string.Join(", ", servers.Select(s => s.Host))}{(provider is null ? "." : $" ({provider}).")}"));
+                servers.Count == 1 ? "1 mail server, and it resolves"
+                    : skipped.Count > 0 ? $"The first {servers.Count} of {mx.Count} mail servers all resolve"
+                    : $"{servers.Count} mail servers, all resolve",
+                $"Mail for {domain} is delivered to {string.Join(", ", servers.Select(s => s.Host))}{(skipped.Count > 0 ? " and others" : string.Empty)}{(provider is null ? "." : $" ({provider}).")}"));
+        }
+
+        if (skipped.Count > 0)
+        {
+            findings.Add(new Finding(Severity.Info, FindingCode.MailTlsAddressesSkipped, $"{skipped.Count} mail {(skipped.Count == 1 ? "server" : "servers")} not checked",
+                $"{domain} has {mx.Count} MX records; only the first {MaxHosts} mail servers are checked (addresses, MTA-STS, DANE and TLS), to keep the check's time bounded. " +
+                $"Not checked: {EmailChecker.NameSome(skipped)}."));
         }
 
         return new Result(section with
         {
-            Summary = servers.Count == 1 ? "1 mail server" : $"{servers.Count} mail servers",
+            Summary = mx.Count == 1 ? "1 mail server" : $"{mx.Count} mail servers",
             Records = records,
             Details = details,
             Findings = findings,

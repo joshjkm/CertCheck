@@ -32,7 +32,7 @@
                   </StackPanel>
                 </Button>
               </Grid>
-              <TextBox Classes="pem" Height="148" Text="{Binding CertificateText}"
+              <TextBox Classes="pem" Height="148" Text="{Binding CertificateText}" AutomationProperties.Name="Certificate (PEM)"
                        PlaceholderText="-----BEGIN CERTIFICATE-----&#10;MIIGKzCCBROgAwIBAgIQ…&#10;-----END CERTIFICATE-----" />
             </StackPanel>
           </Border>
@@ -48,7 +48,7 @@
                   <TextBlock Classes="muted" Text="Optional. The CA bundle from your certificate authority. Missing intermediates can be downloaded for you." />
                 </StackPanel>
               </Grid>
-              <TextBox Classes="pem" Height="148" Text="{Binding ChainText}"
+              <TextBox Classes="pem" Height="148" Text="{Binding ChainText}" AutomationProperties.Name="Intermediate / CA chain (PEM)"
                        PlaceholderText="-----BEGIN CERTIFICATE-----&#10;(intermediate CA)&#10;-----END CERTIFICATE-----" />
             </StackPanel>
           </Border>
@@ -64,11 +64,11 @@
                   <TextBlock Classes="muted" Text="The key generated with the CSR. It stays on this computer." />
                 </StackPanel>
               </Grid>
-              <TextBox Classes="pem" Height="118" Text="{Binding KeyText}"
+              <TextBox Classes="pem" Height="118" Text="{Binding KeyText}" AutomationProperties.Name="Private key (PEM)"
                        PlaceholderText="-----BEGIN PRIVATE KEY-----&#10;MIIEvQIBADANBgkqhkiG9w0BAQEFAASC…&#10;-----END PRIVATE KEY-----" />
               <StackPanel Spacing="4" IsVisible="{Binding IsKeyEncrypted}">
                 <TextBlock Classes="label" Text="Key passphrase" />
-                <TextBox PasswordChar="●" Text="{Binding KeyPassphrase}" PlaceholderText="This key is encrypted. Enter its passphrase." />
+                <TextBox PasswordChar="●" Text="{Binding KeyPassphrase}" AutomationProperties.Name="Key passphrase" PlaceholderText="This key is encrypted. Enter its passphrase." />
               </StackPanel>
             </StackPanel>
           </Border>
@@ -76,7 +76,7 @@
           <Border Classes="card">
             <StackPanel Spacing="8">
               <TextBlock Classes="h3" Text="Host names to check (optional)" />
-              <TextBox Text="{Binding HostNames}" PlaceholderText="www.example.com, example.com" />
+              <TextBox Text="{Binding HostNames}" AutomationProperties.Name="Host names to check (optional)" PlaceholderText="www.example.com, example.com" />
               <TextBlock Classes="muted" Text="Confirms the certificate covers each name, the way browsers check it." />
             </StackPanel>
           </Border>
@@ -231,11 +231,11 @@
                 <Grid ColumnDefinitions="*,14,*" RowDefinitions="Auto,Auto">
                   <StackPanel>
                     <TextBlock Classes="label" Text="PFX password" />
-                    <TextBox PasswordChar="●" Text="{Binding PfxPassword}" PlaceholderText="Required" />
+                    <TextBox PasswordChar="●" Text="{Binding PfxPassword}" AutomationProperties.Name="PFX password" PlaceholderText="Required" />
                   </StackPanel>
                   <StackPanel Grid.Column="2">
                     <TextBlock Classes="label" Text="Confirm password" />
-                    <TextBox PasswordChar="●" Text="{Binding PfxPasswordConfirm}" PlaceholderText="Type it again" />
+                    <TextBox PasswordChar="●" Text="{Binding PfxPasswordConfirm}" AutomationProperties.Name="Confirm password" PlaceholderText="Type it again" />
                   </StackPanel>
                   <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Margin="0,6,0,0" FontSize="12" Classes="sevText warning"
                              Text="{Binding PasswordAdvice}" IsVisible="{Binding PasswordAdvice, Converter={x:Static ObjectConverters.IsNotNull}}" />
@@ -244,11 +244,11 @@
                 <Grid ColumnDefinitions="*,14,*">
                   <StackPanel>
                     <TextBlock Classes="label" Text="Friendly name" />
-                    <TextBox Text="{Binding FriendlyName}" PlaceholderText="Shown in Windows certificate manager / IIS" />
+                    <TextBox Text="{Binding FriendlyName}" AutomationProperties.Name="Friendly name" PlaceholderText="Shown in Windows certificate manager / IIS" />
                   </StackPanel>
                   <StackPanel Grid.Column="2">
                     <TextBlock Classes="label" Text="Encryption" />
-                    <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding CompatibilityOptions}" SelectedItem="{Binding SelectedCompatibility}">
+                    <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding CompatibilityOptions}" SelectedItem="{Binding SelectedCompatibility}" AutomationProperties.Name="Encryption">
                       <ComboBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:ChoiceOption">
                           <TextBlock Text="{Binding Title}" />
@@ -269,7 +269,7 @@
                 <StackPanel Spacing="5">
                   <TextBlock Classes="label" Text="Save to folder" />
                   <Grid ColumnDefinitions="*,Auto">
-                    <TextBox Text="{Binding OutputFolder}" />
+                    <TextBox Text="{Binding OutputFolder}" AutomationProperties.Name="Save to folder" />
                     <Button Grid.Column="1" Margin="8,0,0,0" Command="{Binding BrowseOutputFolderCommand}" Content="Browse…" />
                   </Grid>
                   <TextBlock Classes="muted" Text="Files are saved directly in this folder, named after the certificate, e.g. www.example.com_2026-11-17_093015.pfx" />

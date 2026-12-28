@@ -69,7 +69,7 @@ public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertif
     /// <param name="block">The PEM block.</param>
     /// <returns>The certificate, which the caller disposes.</returns>
     /// <exception cref="OpenSslException">The block is not a valid certificate.</exception>
-    public static OsslCertificate FromPemBlock(PemBlock block)
+    public static unsafe OsslCertificate FromPemBlock(PemBlock block)
     {
         OpenSsl.EnsureAvailable();
         if (block.Label == "TRUSTED CERTIFICATE")
@@ -80,7 +80,10 @@ public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertif
 
         LibCrypto.ERR_clear_error();
         using var bio = MemoryBio.FromString(block.Pem);
-        var handle = LibCrypto.PEM_read_bio_X509(bio, 0, 0, 0);
+
+        // An empty passphrase, so OpenSSL never prompts on a console for a block with encryption headers.
+        byte noPassphrase = 0;
+        var handle = LibCrypto.PEM_read_bio_X509(bio, 0, 0, &noPassphrase);
         if (handle.IsInvalid)
         {
             throw OpenSslException.FromErrorQueue("The certificate is not valid PEM/X.509 data");
@@ -324,12 +327,18 @@ public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertif
             else
             {
                 keyDetails = KeyInspector.Describe(publicKey);
-                selfSigned = LibCrypto.X509_verify(_handle, publicKey) == 1;
+                selfSigned = LibCrypto.X509_verify(_handle, publicKey) == 1 ||
+                             (DigestIsUnusable(OpenSslException.DrainErrors()) && LibCrypto.X509_self_signed(_handle, 0) == 1);
             }
         }
 
         var selfIssued = LibCrypto.X509_NAME_cmp(subjectName, issuerName) == 0;
         selfSigned &= selfIssued;
+
+        int digestNid;
+        var digest = LibCrypto.X509_get_signature_info(_handle, &digestNid, null, null, null) == 1 && digestNid != 0
+            ? MemoryBio.PtrToString(LibCrypto.OBJ_nid2sn(digestNid))
+            : null;
 
         var san = Extension(LibCrypto.NID_subject_alt_name);
         var sanEntries = san == 0 ? [] : GeneralNames.Read(san);
@@ -355,6 +364,7 @@ public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertif
             NotBefore = OsslNative.Asn1TimeToDateTime(LibCrypto.X509_get0_notBefore(_handle)),
             NotAfter = OsslNative.Asn1TimeToDateTime(LibCrypto.X509_get0_notAfter(_handle)),
             SignatureAlgorithm = OsslNative.NidLongName(LibCrypto.X509_get_signature_nid(_handle)),
+            SignatureDigest = digest,
             PublicKey = keyDetails,
             SubjectAlternativeNames = sanEntries,
             DnsNames = sanEntries.Where(e => e.StartsWith("DNS:", StringComparison.Ordinal)).Select(e => e[4..]).ToList(),
@@ -382,6 +392,16 @@ public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertif
         LibCrypto.ERR_clear_error();
         return info;
     }
+
+    /// <summary>
+    /// Returns whether the errors of a failed signature check say that OpenSSL can't use the digest: it doesn't have it,
+    /// or the system's crypto policy disables it for signatures (SHA-1 on Fedora and RHEL). A signature that doesn't
+    /// verify gives other errors.
+    /// </summary>
+    private static bool DigestIsUnusable(List<string> errors) => errors.Any(e =>
+        e.Contains("unknown message digest algorithm", StringComparison.OrdinalIgnoreCase) ||
+        e.Contains("digital envelope routines::invalid digest", StringComparison.OrdinalIgnoreCase) ||
+        e.Contains("digital envelope routines::unsupported", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Returns the value of an extension as OpenSSL prints it (as in <c>openssl x509 -text</c>).</summary>
     /// <param name="nid">The extension NID.</param>

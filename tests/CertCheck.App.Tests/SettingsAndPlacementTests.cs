@@ -214,6 +214,86 @@ public sealed class JsonSettingsStoreTests : IDisposable
         Assert.Null(settings.Window);
     }
 
+    /// <summary>
+    /// Verifies that two running copies sharing a file save only what each of them changed, also when neither found a file
+    /// at the start.
+    /// </summary>
+    [Fact]
+    public void TwoCopies_KeepEachOthersChanges()
+    {
+        var first = new JsonSettingsStore(PortableFile, FallbackFile);
+        var second = new JsonSettingsStore(PortableFile, FallbackFile);
+        first.Settings.ScanList = ["a.example.com", "b.example.com"];
+        first.Save();
+        second.Settings.Theme = "Dark";
+        second.Save();
+        first.Settings.Organization = "Example";
+        first.Save();
+
+        var reloaded = new JsonSettingsStore(PortableFile, FallbackFile).Settings;
+        Assert.Equal(["a.example.com", "b.example.com"], reloaded.ScanList);
+        Assert.Equal("Dark", reloaded.Theme);
+        Assert.Equal("Example", reloaded.Organization);
+        Assert.Equal([PortableFile], Directory.GetFiles(Path.GetDirectoryName(PortableFile)!));
+    }
+
+    /// <summary>
+    /// Verifies that values that can't be read (e.g. from a later version) don't discard the other settings, and stay in
+    /// the file, like settings this version doesn't know, until they are changed here.
+    /// </summary>
+    [Fact]
+    public void UnknownValues_GetDefaultsAndStayInTheFile()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(PortableFile)!);
+        File.WriteAllText(PortableFile, """
+            { "KeyAlgorithm": "MlDsa65", "Window": { "Width": "wide" }, "ScanList": ["a.example.com"], "FromTheFuture": 1 }
+            """);
+
+        var store = new JsonSettingsStore(PortableFile, FallbackFile);
+        Assert.Equal(["a.example.com"], store.Settings.ScanList);
+        Assert.Equal(new AppSettings().KeyAlgorithm, store.Settings.KeyAlgorithm);
+        Assert.Null(store.Settings.Window);
+        store.Settings.Theme = "Dark";
+        store.Save();
+
+        var json = File.ReadAllText(PortableFile);
+        Assert.Contains("MlDsa65", json);
+        Assert.Contains("FromTheFuture", json);
+        Assert.Equal("Dark", new JsonSettingsStore(PortableFile, FallbackFile).Settings.Theme);
+    }
+
+    /// <summary>Verifies that a settings file that isn't valid JSON is kept as a backup when it is replaced.</summary>
+    [Fact]
+    public void CorruptFile_IsKeptAsABackup()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(PortableFile)!);
+        File.WriteAllText(PortableFile, "{ this is not json");
+
+        var store = new JsonSettingsStore(PortableFile, FallbackFile);
+        store.Settings.Theme = "Dark";
+        store.Save();
+
+        Assert.Equal("{ this is not json", File.ReadAllText(PortableFile + JsonSettingsStore.BackupSuffix));
+        Assert.Equal("Dark", new JsonSettingsStore(PortableFile, FallbackFile).Settings.Theme);
+    }
+
+    /// <summary>
+    /// Verifies that when the settings came from the per-user file because the portable one was out of date, a portable file
+    /// that has become writable gets all of them.
+    /// </summary>
+    [Fact]
+    public void OutdatedPortableFile_IsReplacedByAllSettings()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(PortableFile)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(FallbackFile)!);
+        File.WriteAllText(PortableFile, "[]");
+        File.WriteAllText(FallbackFile, """{ "Theme": "Dark", "Organization": "Example" }""");
+
+        new JsonSettingsStore(PortableFile, FallbackFile).Save();
+
+        Assert.Equal("Example", new JsonSettingsStore(PortableFile).Settings.Organization);
+    }
+
     /// <summary>Deletes the temporary folder.</summary>
     public void Dispose() => _temp.Dispose();
 }

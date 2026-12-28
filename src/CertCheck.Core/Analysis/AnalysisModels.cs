@@ -51,7 +51,10 @@ public enum FindingCode
     KeyIdentifierMismatch,
     /// <summary>A certificate that issued another is not marked as a CA (Basic Constraints CA:TRUE).</summary>
     IssuerNotCa,
-    /// <summary>An issuer's Key Usage extension doesn't allow certificate signing.</summary>
+    /// <summary>
+    /// An issuer's Key Usage extension doesn't allow certificate signing, or its Extended Key Usage doesn't allow TLS server
+    /// certificates, which the end-entity certificate is.
+    /// </summary>
     IssuerCannotSign,
     /// <summary>The chain exceeds a CA certificate's path length limit (Basic Constraints pathlen).</summary>
     PathLengthExceeded,
@@ -59,7 +62,9 @@ public enum FindingCode
     RootIncluded,
     /// <summary>The chain ends at a root this computer trusts.</summary>
     RootTrusted,
-    /// <summary>The chain is complete, but this computer doesn't trust its root.</summary>
+    /// <summary>
+    /// The chain is complete, but this computer doesn't trust its root, or not for TLS server certificates.
+    /// </summary>
     RootNotTrusted,
     /// <summary>This computer trusts the chain's root, but Mozilla's root list doesn't include it.</summary>
     RootNotInPublicList,
@@ -449,7 +454,7 @@ public enum FindingCode
     DaneStartTlsMissing,
     /// <summary>The TLSA lookup for the mail server fails.</summary>
     DaneLookupFailed,
-    /// <summary>The mail server's TLSA records are ignored because the zones involved aren't DNSSEC-signed.</summary>
+    /// <summary>The mail server's TLSA records are ignored, or used by some senders only, because not everything is DNSSEC-signed.</summary>
     DaneNotApplicable,
     /// <summary>DANE for the mail server, or its TLSA records, couldn't be checked.</summary>
     DaneNotChecked,
@@ -461,7 +466,7 @@ public enum FindingCode
     DaneFullCertificate,
     /// <summary>The mail server has a single TLSA record, so a key or CA change can't be prepared in advance.</summary>
     DaneSingleRecord,
-    /// <summary>DANE isn't in use: no mail server has TLSA records, or the MX records aren't DNSSEC-signed.</summary>
+    /// <summary>DANE isn't in use: no mail server has TLSA records.</summary>
     DaneNotInUse,
 }
 
@@ -712,8 +717,8 @@ public sealed record ChainAnalysis
     public required bool IsComplete { get; init; }
 
     /// <summary>
-    /// Gets a value indicating whether the chain ends at a root trusted by this computer and none of its certificates is
-    /// explicitly distrusted.
+    /// Gets a value indicating whether the chain ends at a root trusted by this computer (for a TLS server certificate:
+    /// trusted for TLS servers) and none of its certificates is explicitly distrusted.
     /// </summary>
     public required bool IsTrusted { get; init; }
 

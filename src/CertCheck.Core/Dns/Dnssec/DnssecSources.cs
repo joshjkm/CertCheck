@@ -224,13 +224,19 @@ public sealed class AuthoritativeSource(DnsWireClient client, IReadOnlyList<IPAd
 
     /// <summary>The name servers learned for each zone from referrals.</summary>
     private readonly ConcurrentDictionary<DnsName, List<DnsName>> _nameServers = new();
+
+    /// <summary>The glue addresses learned from referrals, by name server.</summary>
+    private readonly ConcurrentDictionary<DnsName, List<IPAddress>> _glue = new();
     private int _answered;
     private int _unanswered;
 
     /// <inheritdoc />
     public string Description => "the zones' authoritative name servers (queried directly, from the root down)";
 
-    /// <summary>Gets the number of queries that got an answer from some server.</summary>
+    /// <summary>
+    /// Gets the number of responses received, whatever they say, from any server on the way down: with none, this network
+    /// doesn't let CertCheck reach the name servers.
+    /// </summary>
     public int Answered => Volatile.Read(ref _answered);
 
     /// <summary>Gets the number of queries that no server answered.</summary>
@@ -240,6 +246,13 @@ public sealed class AuthoritativeSource(DnsWireClient client, IReadOnlyList<IPAd
     /// <param name="zone">The zone.</param>
     /// <returns>The name servers, or an empty list when no referral to the zone was seen.</returns>
     public IReadOnlyList<DnsName> NameServersOf(DnsName zone) => _nameServers.TryGetValue(zone, out var names) ? names : [];
+
+    /// <summary>
+    /// Returns the addresses the parent gave for a name server (glue), for a zone whose own servers don't answer.
+    /// </summary>
+    /// <param name="nameServer">The name server.</param>
+    /// <returns>The addresses, or an empty list when no referral had any.</returns>
+    public IReadOnlyList<IPAddress> GlueOf(DnsName nameServer) => _glue.TryGetValue(nameServer, out var addresses) ? addresses : [];
 
     /// <summary>
     /// Resolves the query from the root down, and follows a CNAME to another zone as a resolver would, putting the
@@ -304,7 +317,11 @@ public sealed class AuthoritativeSource(DnsWireClient client, IReadOnlyList<IPAd
             }
         }
 
-        Interlocked.Increment(ref response.Responded ? ref _answered : ref _unanswered);
+        if (!response.Responded)
+        {
+            Interlocked.Increment(ref _unanswered);
+        }
+
         return response;
     }
 
@@ -331,7 +348,7 @@ public sealed class AuthoritativeSource(DnsWireClient client, IReadOnlyList<IPAd
         WireResponse? response = null;
         for (var referral = 0; referral < MaxReferrals; referral++)
         {
-            response = await AskAsync(await AddressesAsync(servers, cancellationToken).ConfigureAwait(false), query, cancellationToken).ConfigureAwait(false);
+            response = await AskAsync(zone, await AddressesAsync(servers, cancellationToken).ConfigureAwait(false), query, cancellationToken).ConfigureAwait(false);
             if (!response.Responded || response.Message!.Authoritative || response.Answer.Count > 0)
             {
                 return response;
@@ -366,7 +383,12 @@ public sealed class AuthoritativeSource(DnsWireClient client, IReadOnlyList<IPAd
     {
         var names = referral.Authority.Where(r => r.Type == RrType.NS && r.Owner == zone).Select(r => r.AsName()).Distinct().ToList();
         _nameServers[zone] = names;
-        var glue = referral.Additional.Where(r => r.Type is RrType.A or RrType.AAAA && names.Contains(r.Owner)).Select(r => r.AsAddress()).OfType<IPAddress>().ToList();
+        var glue = referral.Additional.Where(r => r.Type is RrType.A or RrType.AAAA && names.Contains(r.Owner)).Select(r => (r.Owner, Address: r.AsAddress())).Where(g => g.Address is not null).ToList();
+        foreach (var server in glue.GroupBy(g => g.Owner, g => g.Address!))
+        {
+            _glue[server.Key] = server.ToList();
+        }
+
         while (true)
         {
             var known = _servers.GetValueOrDefault(zone);
@@ -378,7 +400,7 @@ public sealed class AuthoritativeSource(DnsWireClient client, IReadOnlyList<IPAd
             // Not known, or the last lookup found nothing: look again. The lookup is created unstarted, so that only
             // the query that registers it starts it.
             var lookup = glue.Count > 0 ? null : new Task<Task<List<IPAddress>>>(() => ResolveServersAsync(zone, names, depth + 1, cancellationToken));
-            var servers = lookup?.Unwrap() ?? Task.FromResult(Order(glue));
+            var servers = lookup?.Unwrap() ?? Task.FromResult(Order(glue.Select(g => g.Address!)));
             if (known is null ? _servers.TryAdd(zone, servers) : _servers.TryUpdate(zone, servers, known))
             {
                 lookup?.Start(TaskScheduler.Default);
@@ -441,17 +463,28 @@ public sealed class AuthoritativeSource(DnsWireClient client, IReadOnlyList<IPAd
     private static bool HasAddresses(Task<List<IPAddress>> servers) => servers.IsCompletedSuccessfully && servers.Result.Count > 0;
 
     /// <summary>
-    /// Asks up to <see cref="MaxServersTried"/> of the addresses in turn, until one answers with something other than
-    /// SERVFAIL or REFUSED.
+    /// Asks up to <see cref="MaxServersTried"/> of the addresses of <paramref name="zone"/>'s name servers in turn, until
+    /// one gives a usable answer: not SERVFAIL or REFUSED, and not that of a lame server, which says nothing about the
+    /// name (see <see cref="IsLame"/>).
     /// </summary>
-    private async Task<WireResponse> AskAsync(List<IPAddress> servers, WireQuery query, CancellationToken cancellationToken)
+    private async Task<WireResponse> AskAsync(DnsName zone, List<IPAddress> servers, WireQuery query, CancellationToken cancellationToken)
     {
         WireResponse? last = null;
         foreach (var address in servers.Take(MaxServersTried))
         {
             var target = endpoint?.Invoke(address) ?? new IPEndPoint(address, 53);
             last = await client.QueryAsync(target, query, cancellationToken).ConfigureAwait(false);
-            if (last.Responded && last.Rcode is not (2 or 5))
+            if (!last.Responded)
+            {
+                continue;
+            }
+
+            Interlocked.Increment(ref _answered);
+            if (IsLame(zone, last))
+            {
+                last = last with { Message = null, Error = $"{DnsNames.FormatShort(target)} isn't authoritative for {zone} (lame delegation)" };
+            }
+            else if (last.Rcode is not (2 or 5))
             {
                 return last;
             }
@@ -459,6 +492,16 @@ public sealed class AuthoritativeSource(DnsWireClient client, IReadOnlyList<IPAd
 
         return last ?? new WireResponse(query, new IPEndPoint(IPAddress.None, 53), null, false, TimeSpan.Zero, $"no name server address is known for {query.Name}");
     }
+
+    /// <summary>
+    /// Returns whether a server asked for <paramref name="zone"/> gave an answer that says nothing about the name: not
+    /// authoritative, without records, a referral to a zone below, or the SOA of a negative answer. Taking it for "no such
+    /// records" would make a signed zone look broken, although its other servers work.
+    /// </summary>
+    private static bool IsLame(DnsName zone, WireResponse response) =>
+        response.Rcode is 0 or 3 && !response.Message!.Authoritative && response.Answer.Count == 0 &&
+        !response.Authority.Any(r => response.Query.Name.IsAtOrBelow(r.Owner) &&
+                                     (r.Type == RrType.NS ? r.Owner.IsBelow(zone) : r.Type == RrType.SOA && r.Owner.IsAtOrBelow(zone)));
 
     /// <summary>Orders addresses IPv4 first (IPv6 often isn't routed), keeping the order given otherwise.</summary>
     private static List<IPAddress> Order(IEnumerable<IPAddress> addresses) =>
@@ -587,6 +630,13 @@ public sealed class DnssecChecker(Func<DnsResolverOptions, CancellationToken, Ta
         }
 
         if (zone is null || zone.IsRoot)
+        {
+            // None of the zone's servers gives its SOA record, which is what this check is there to explain: the parent's
+            // referral names the zone and its servers.
+            zone = Enumerable.Range(0, name.LabelCount).Select(i => name.Ancestor(name.LabelCount - i)).FirstOrDefault(z => authoritative.NameServersOf(z).Count > 0);
+        }
+
+        if (zone is null)
         {
             return result;
         }

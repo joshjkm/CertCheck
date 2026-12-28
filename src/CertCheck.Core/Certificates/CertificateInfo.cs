@@ -25,6 +25,11 @@ public sealed record CertificateInfo
     public required DateTimeOffset NotAfter { get; init; }
     /// <summary>Gets OpenSSL's long name of the signature algorithm, e.g. "sha256WithRSAEncryption".</summary>
     public required string SignatureAlgorithm { get; init; }
+    /// <summary>
+    /// Gets OpenSSL's short name of the digest that was signed, e.g. "SHA256", or null when the algorithm has none or it
+    /// is unknown. For RSA-PSS, <see cref="SignatureAlgorithm"/> doesn't say it.
+    /// </summary>
+    public string? SignatureDigest { get; init; }
     /// <summary>Gets the details of the certificate's public key.</summary>
     public required KeyDetails PublicKey { get; init; }
     /// <summary>Gets the SAN entries as OpenSSL prints them, e.g. "DNS:www.example.com" or "IP:192.0.2.1".</summary>
@@ -38,7 +43,8 @@ public sealed record CertificateInfo
     public required bool IsCertificateAuthority { get; init; }
     /// <summary>
     /// Gets a value indicating whether the certificate is self-signed: self-issued, and its own key verifies its
-    /// signature.
+    /// signature. When OpenSSL can't use the signature's digest (e.g. SHA-1 where the system's crypto policy disables
+    /// it), the names and key identifiers decide, so this never makes a certificate trusted.
     /// </summary>
     public required bool IsSelfSigned { get; init; }
     /// <summary>Gets a value indicating whether the subject and issuer DNs are equal.</summary>

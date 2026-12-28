@@ -412,8 +412,8 @@ public sealed partial class EmailViewModel : ViewModelBase
     {
         if (_report is not null)
         {
-            await _platform.CopyTextAsync(EmailChecker.ToText(_report));
-            Status = "The report was copied to the clipboard.";
+            Status = await _platform.TryCopyTextAsync(EmailChecker.ToText(_report),
+                "The report was copied to the clipboard.");
         }
     }
 }

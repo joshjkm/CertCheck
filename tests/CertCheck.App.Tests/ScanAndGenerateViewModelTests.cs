@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using CertCheck.App.Services;
 using CertCheck.App.ViewModels;
+using CertCheck.Core.Generation;
 using CertCheck.Core.Revocation;
 using CertCheck.Core.Tests.Infrastructure;
 using CertCheck.Core.Tls;
@@ -697,6 +698,47 @@ public sealed class GenerateViewModelTests : IDisposable
         vm.NewRequestCommand.Execute(null);
         Assert.False(vm.HasResult);
         Assert.Equal("My Organization Example", vm.Organization); // Remembered fields stay.
+    }
+
+    /// <summary>
+    /// Verifies that when saving fails after the key was written, the message names the key left behind, and that a new
+    /// request clears the message.
+    /// </summary>
+    [Fact]
+    public async Task Generate_ThatFailsHalfway_NamesTheKeyAndNewRequestClearsTheError()
+    {
+        var vm = CreateViewModel();
+        vm.CommonName = "www.example.com";
+        vm.SelectedKeyType = vm.KeyTypes.Single(k => k.Value == KeyAlgorithm.EcdsaP256);
+        // Folders in the way of the .csr file, whichever second the generation starts in.
+        for (var i = 0; i < 60; i++)
+        {
+            Directory.CreateDirectory(Path.Combine(_temp.Path, $"www.example.com_{CertFileNaming.Timestamp(DateTime.Now.AddSeconds(i))}.csr"));
+        }
+
+        await vm.GenerateCommand.ExecuteAsync(null);
+
+        Assert.StartsWith("Generation failed", vm.ErrorMessage);
+        Assert.Contains(Path.GetFileName(Assert.Single(Directory.GetFiles(_temp.Path, "*.key"))), vm.ErrorMessage);
+
+        vm.NewRequestCommand.Execute(null);
+        Assert.Null(vm.ErrorMessage);
+    }
+
+    /// <summary>Verifies that a clipboard or folder picker that fails is reported instead of ending the app.</summary>
+    [Fact]
+    public async Task ClipboardAndPickerFailures_AreReported()
+    {
+        var vm = CreateViewModel();
+        vm.CsrPem = "csr";
+        _platform.Failure = new InvalidOperationException("busy");
+
+        await vm.CopyCsrCommand.ExecuteAsync(null);
+        await vm.BrowseFolderCommand.ExecuteAsync(null);
+
+        Assert.StartsWith("Could not copy to the clipboard", vm.Status);
+        Assert.StartsWith("Could not choose a folder", vm.ErrorMessage);
+        Assert.Equal(_temp.Path, vm.OutputFolder);
     }
 
     /// <summary>Verifies that browsing for a folder sets the output folder to the one picked.</summary>

@@ -279,6 +279,29 @@ public sealed class EmailCheckerTests : IDisposable
     [InlineData("mx1.example.test", null)]
     public void Mx_ProviderIsRecognized(string host, string? provider) => Assert.Equal(provider, MxAnalyzer.ProviderFor(host));
 
+    /// <summary>
+    /// Verifies that only the first MX records, in preference order, are checked when there are too many, and that a
+    /// finding names the others.
+    /// </summary>
+    [Fact]
+    public async Task Mx_TooManyHosts_TheRestAreNamedAsNotChecked()
+    {
+        for (var i = 1; i <= MxAnalyzer.MaxHosts + 2; i++)
+        {
+            Zone.Mx("example.test", i, $"mx{i}.example.test").A($"mx{i}.example.test", "192.0.2.25");
+        }
+
+        var mx = (await Check()).Section("MX")!;
+
+        Assert.Equal("34 mail servers", mx.Summary);
+        var skipped = Assert.Single(mx.Findings, f => f.Title == "2 mail servers not checked");
+        Assert.Equal(Severity.Info, skipped.Severity);
+        Assert.Contains("mx33.example.test, mx34.example.test", skipped.Detail);
+        Assert.Contains(mx.Findings, f => f.Code == FindingCode.MxFound && f.Title == "The first 32 of 34 mail servers all resolve");
+        Assert.Equal(1, _dns.QueryCount("mx32.example.test", DnsRecordType.A));
+        Assert.Equal(0, _dns.QueryCount("mx33.example.test", DnsRecordType.A));
+    }
+
     // ---- SPF ----
 
     /// <summary>
@@ -297,6 +320,14 @@ public sealed class EmailCheckerTests : IDisposable
     [InlineData("v=spf1 inclde:_spf.example.test -all", 1)]
     [InlineData("v=spf1 redirect=a.example.test redirect=b.example.test", 1)]
     [InlineData("v=spf1 exists:%{i}._spf.example.test -all", 0)]
+    [InlineData("v=spf1 exists:%{ir}.%{v}._spf.%{d2} a:%{l1r+-/}.example.test/24 include:%{D}%%%_%-.example.test -all", 0)]
+    [InlineData("v=spf1 include:%{z}.example.test -all", 1)]
+    [InlineData("v=spf1 include:%{c}.example.test -all", 1)]
+    [InlineData("v=spf1 include:%{d0}.example.test -all", 1)]
+    [InlineData("v=spf1 include:100%.example.test -all", 1)]
+    [InlineData("v=spf1 redirect=%{d", 1)]
+    [InlineData("v=spf1 ptr/24 -all", 1)]
+    [InlineData("v=spf1 ptr:example.test -all", 0)]
     public void Spf_Parse_ValidatesSyntax(string record, int errors) => Assert.Equal(errors, SpfAnalyzer.Parse(record).Errors.Count);
 
     /// <summary>Verifies that each SPF rule gives its finding with the expected severity.</summary>
@@ -581,6 +612,44 @@ public sealed class EmailCheckerTests : IDisposable
         Assert.DoesNotContain("no DNS records at all", domain.Detail);
     }
 
+    /// <summary>
+    /// Verifies that a redirect that can't be followed (a macro, or a failed lookup) leaves the default result unknown,
+    /// without advice to add an "all" that would switch the redirect off.
+    /// </summary>
+    [Theory]
+    [InlineData("v=spf1 redirect=%{d}._spf.example.test")]
+    [InlineData("v=spf1 redirect=broken.spf.test")]
+    [InlineData("v=spf1 redirect=nested.spf.test")]
+    public async Task Spf_RedirectThatCantBeFollowed_IsNotAMissingAll(string record)
+    {
+        GoodDomain("other.test");
+        Zone.Txt("example.test", record).A("example.test", "192.0.2.80")
+            .Fail("broken.spf.test", 2)
+            .Txt("nested.spf.test", "v=spf1 redirect=broken.spf.test");
+
+        var spf = (await Check()).Section("SPF")!;
+
+        Assert.DoesNotContain(spf.Findings, f => f.Code == FindingCode.SpfNoAll);
+        Assert.StartsWith("Unknown", spf.Details.Single(d => d.Label == "Default result").Value, StringComparison.Ordinal);
+        Assert.StartsWith("redirect", spf.Summary, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Verifies that a record that starts with a space, which receivers ignore, is an error, and doesn't count for an
+    /// include either.
+    /// </summary>
+    [Fact]
+    public async Task Spf_RecordThatStartsWithASpace_IsAnError()
+    {
+        Zone.Txt("example.test", " v=spf1 -all").A("example.test", "192.0.2.80")
+            .Txt("other.test", "v=spf1 include:example.test -all").A("other.test", "192.0.2.80");
+
+        var spf = (await Check()).Section("SPF")!;
+        Assert.Equal("SPF record starts with a space", Assert.Single(spf.Findings).Title);
+        Assert.Equal(Severity.Error, spf.Severity);
+        Assert.Contains((await Check("other.test")).Section("SPF")!.Findings, f => f.Code == FindingCode.SpfIncludeMissing);
+    }
+
     // ---- DMARC ----
 
     /// <summary>Verifies that each DMARC rule gives its finding with the expected severity.</summary>
@@ -780,6 +849,100 @@ public sealed class EmailCheckerTests : IDisposable
         Assert.Contains(findings, f => f.Code == FindingCode.DmarcReportsUnauthorized && f.Title == "Reports to co.test won't be sent");
     }
 
+    /// <summary>
+    /// Verifies that an invalid p=, sp= or np= is an error under which the policy isn't called enforced, and that the
+    /// finding says what receivers do: act as if it were p=none, or without a valid rua= ignore the record.
+    /// </summary>
+    [Theory]
+    [InlineData("p=block", true)]
+    [InlineData("p=reject; sp=rejct", true)]
+    [InlineData("p=reject; np=rejct", true)]
+    [InlineData("p=reject; sp=rejct", false)]
+    public async Task Dmarc_InvalidPolicyTag_IsNotEnforced(string policy, bool reports)
+    {
+        GoodDomain();
+        Zone.Remove("_dmarc.example.test", DnsRecordType.TXT);
+        Zone.Txt("_dmarc.example.test", $"v=DMARC1; {policy}{(reports ? "; rua=mailto:d@example.test" : string.Empty)}").A("mail.example.test", "192.0.2.1");
+
+        foreach (var domain in new[] { "example.test", "mail.example.test" })
+        {
+            var dmarc = (await Check(domain)).Section("DMARC")!;
+            Assert.Equal("Invalid", dmarc.Summary);
+            Assert.DoesNotContain(dmarc.Findings, f => f.Code == FindingCode.DmarcPolicyEnforced);
+            var error = Assert.Single(dmarc.Findings, f => f.Severity == Severity.Error);
+            Assert.Contains(reports ? "treat the whole record as p=none" : "ignore the whole record", error.Detail);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that test mode (t=y) is a warning instead of an enforced policy, and has no effect on p=none.
+    /// </summary>
+    [Theory]
+    [InlineData("reject", "as if the policy were quarantine")]
+    [InlineData("quarantine", "as if the policy were none")]
+    [InlineData("none", null)]
+    public async Task Dmarc_TestMode_IsNotEnforced(string policy, string? effect)
+    {
+        GoodDomain();
+        Zone.Remove("_dmarc.example.test", DnsRecordType.TXT);
+        Zone.Txt("_dmarc.example.test", $"v=DMARC1; p={policy}; t=y; rua=mailto:d@example.test");
+
+        var findings = (await Check()).Section("DMARC")!.Findings;
+
+        Assert.DoesNotContain(findings, f => f.Code == FindingCode.DmarcPolicyEnforced);
+        Assert.Equal(effect is null ? 0 : 1, findings.Count(f => f.Code == FindingCode.DmarcPartial && f.Severity == Severity.Warning && f.Detail.Contains(effect!)));
+    }
+
+    /// <summary>
+    /// Verifies that the mail pct= leaves out is said to be quarantined under p=reject, and delivered under p=quarantine
+    /// (RFC 7489 §6.6.4).
+    /// </summary>
+    [Theory]
+    [InlineData("reject", "treated as p=quarantine")]
+    [InlineData("quarantine", "treated as p=none")]
+    public async Task Dmarc_Pct_SaysWhatHappensToTheRest(string policy, string rest)
+    {
+        GoodDomain();
+        Zone.Remove("_dmarc.example.test", DnsRecordType.TXT);
+        Zone.Txt("_dmarc.example.test", $"v=DMARC1; p={policy}; pct=20");
+
+        Assert.Contains(rest, Assert.Single((await Check()).Section("DMARC")!.Findings, f => f.Code == FindingCode.DmarcPartial).Detail);
+    }
+
+    /// <summary>Verifies that spaces around the equals sign of the version tag, which the RFC allows, are accepted.</summary>
+    [Fact]
+    public async Task Dmarc_SpacesInTheVersionTag_AreAccepted()
+    {
+        GoodDomain();
+        Zone.Remove("_dmarc.example.test", DnsRecordType.TXT);
+        Zone.Txt("_dmarc.example.test", "v = DMARC1; p = reject; rua=mailto:d@example.test");
+
+        var dmarc = (await Check()).Section("DMARC")!;
+
+        Assert.Equal("p=reject", dmarc.Summary);
+        Assert.Equal(FindingCode.DmarcPolicyEnforced, Assert.Single(dmarc.Findings).Code);
+    }
+
+    /// <summary>
+    /// Verifies that the authorization of only so many report destinations is looked up, and that a finding names the
+    /// others.
+    /// </summary>
+    [Fact]
+    public async Task Dmarc_TooManyReportDestinations_TheRestAreNamedAsNotChecked()
+    {
+        GoodDomain();
+        Zone.Remove("_dmarc.example.test", DnsRecordType.TXT);
+        Zone.Txt("_dmarc.example.test", "v=DMARC1; p=reject; rua=" +
+            string.Join(',', Enumerable.Range(1, DmarcAnalyzer.MaxReportDestinations + 2).Select(i => $"mailto:d@r{i}.test")));
+
+        var findings = (await Check()).Section("DMARC")!.Findings;
+
+        Assert.Equal(20, findings.Count(f => f.Code == FindingCode.DmarcReportsUnauthorized));
+        var skipped = Assert.Single(findings, f => f.Title == "2 report destinations not checked");
+        Assert.Contains("r21.test, r22.test", skipped.Detail);
+        Assert.Equal(0, _dns.QueryCount("example.test._report._dmarc.r21.test", DnsRecordType.TXT));
+    }
+
     // ---- DKIM ----
 
     /// <summary>
@@ -835,6 +998,50 @@ public sealed class EmailCheckerTests : IDisposable
         Zone.Txt("selector1._domainkey.example.test", $"v=DKIM1; k=rsa; p={Rsa512.Value}");
 
         Assert.Equal("No usable key", (await Check(selectors: ["selector1"])).Section("DKIM")!.Summary);
+    }
+
+    /// <summary>
+    /// Verifies that a key no signature can pass with (SHA-256 not allowed, RFC 8301) and a record with a repeated tag
+    /// (RFC 6376 §3.2) are errors, and not counted as usable or valid.
+    /// </summary>
+    [Theory]
+    [InlineData("h=sha1; ", "", "h=sha1")]
+    [InlineData("", "; p=", "p= repeated")]
+    public async Task Dkim_KeyThatCantVerifyAnything_IsNotUsable(string before, string after, string reason)
+    {
+        GoodDomain();
+        Zone.Txt("bad._domainkey.example.test", $"v=DKIM1; {before}p={Rsa2048.Value}{after}");
+
+        var dkim = (await Check(selectors: ["bad"])).Section("DKIM")!;
+
+        Assert.Equal("No usable key", dkim.Summary);
+        Assert.Equal(Severity.Error, Assert.Single(dkim.Findings).Severity);
+        Assert.Equal($"RSA 2048-bit, ignored by receivers ({reason})", dkim.Details.Single(d => d.Label == "bad").Value);
+    }
+
+    /// <summary>
+    /// Verifies that common selectors that couldn't be looked up are reported as such: all of them as a failed lookup,
+    /// some of them next to what the others gave.
+    /// </summary>
+    [Fact]
+    public async Task Dkim_CommonSelectorsThatCantBeLookedUp_AreNotCalledMissing()
+    {
+        GoodDomain();
+        Zone.Remove("selector1._domainkey.example.test", DnsRecordType.TXT);
+        Zone.Fail("google._domainkey.example.test", 2);
+        var some = (await Check()).Section("DKIM")!;
+        Assert.Equal("None found", some.Summary);
+        Assert.Contains(some.Findings, f => f.Code == FindingCode.EmailLookupFailed && f.Severity == Severity.Warning && f.Detail.Contains("isn't known: google."));
+        Assert.Contains(some.Findings, f => f.Code == FindingCode.DkimNoneDiscovered && f.Detail.Contains("only 26 common names"));
+
+        foreach (var selector in DkimAnalyzer.CommonSelectors)
+        {
+            Zone.Fail($"{selector}._domainkey.example.test", 2);
+        }
+
+        var all = (await Check()).Section("DKIM")!;
+        Assert.Equal("Lookup failed", all.Summary);
+        Assert.Equal(FindingCode.EmailLookupFailed, Assert.Single(all.Findings).Code);
     }
 
     /// <summary>
@@ -944,6 +1151,27 @@ public sealed class EmailCheckerTests : IDisposable
         var resolver = await DnsClientResolver.CreateAsync(new DnsResolverOptions { Server = _dns.Address, Timeout = TimeSpan.FromSeconds(2) }, Ct);
         var report = await new EmailChecker(resolver, fetcher).CheckAsync(new EmailRequest { Domain = "example.test", FetchMtaStsPolicy = fetchPolicy }, Ct);
         return report.MtaStsMode;
+    }
+
+    /// <summary>
+    /// Verifies that a version or mode in the wrong case, or a version with spaces, is a warning, and that the policy
+    /// isn't called enforced or ranked as such.
+    /// </summary>
+    [Theory]
+    [InlineData("v=stsv1; id=1", "enforce")]
+    [InlineData("v = STSv1; id=1", "enforce")]
+    [InlineData("v=STSv1; id=1", "Enforce")]
+    public async Task MtaSts_VersionOrModeInTheWrongCase_IsNotCalledEnforced(string record, string mode)
+    {
+        GoodDomain();
+        Zone.Txt("_mta-sts.example.test", record);
+
+        var report = await Check(fetcher: PolicyServing(mode));
+
+        Assert.Equal(MtaStsMode.PolicyNotRead, report.MtaStsMode);
+        var section = report.Section("MTA-STS")!;
+        Assert.Equal("enforce, ignored by some senders", section.Summary);
+        Assert.Equal(Severity.Warning, Assert.Single(section.Findings).Severity);
     }
 
     /// <summary>

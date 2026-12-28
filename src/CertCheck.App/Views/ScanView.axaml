@@ -13,7 +13,7 @@
     <Border Grid.Row="1" Classes="card" Margin="0,0,8,14">
       <StackPanel Spacing="12">
         <Grid ColumnDefinitions="*,Auto">
-          <TextBox Classes="big" Text="{Binding Target}"
+          <TextBox Classes="big" Text="{Binding Target}" AutomationProperties.Name="Website to scan"
                    PlaceholderText="www.example.com   ·   host:8443   ·   https://portal.example.com/login">
             <TextBox.InnerLeftContent>
               <PathIcon Data="{StaticResource IconMagnify}" Width="18" Height="18" Margin="12,0,0,0"
@@ -38,7 +38,7 @@
           <CheckBox IsChecked="{Binding ProbeProtocols}" Content="Test TLS 1.0 – 1.3 support" VerticalAlignment="Center" />
           <CheckBox Grid.Column="1" Margin="18,0,0,0" IsChecked="{Binding CheckRevocation}" Content="Check revocation" VerticalAlignment="Center"
                     ToolTip.Tip="Ask the CA's OCSP responder, or download its CRL, to check whether any certificate the server sends has been revoked. A stapled OCSP response is always checked." />
-          <TextBox Grid.Column="2" Width="230" Margin="18,0,0,0" Text="{Binding ServerNameOverride}"
+          <TextBox Grid.Column="2" Width="230" Margin="18,0,0,0" Text="{Binding ServerNameOverride}" AutomationProperties.Name="SNI name override (optional)"
                    PlaceholderText="SNI name override (optional)"
                    ToolTip.Tip="Host name to request when connecting by IP address, or to test a specific virtual host." />
           <ItemsControl Grid.Column="3" ItemsSource="{Binding RecentTargets}" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -142,7 +142,7 @@
                       </StackPanel>
                     </Button>
                   </Grid>
-                  <TextBox Classes="pem" Height="180" IsReadOnly="True" Text="{Binding CorrectedChainPem}" />
+                  <TextBox Classes="pem" Height="180" IsReadOnly="True" Text="{Binding CorrectedChainPem}" AutomationProperties.Name="Corrected chain (PEM)" />
                 </StackPanel>
               </StackPanel>
             </Border>

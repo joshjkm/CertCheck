@@ -79,7 +79,8 @@ public enum MtaStsMode
 
     /// <summary>
     /// A record exists but the policy could not be read: an invalid record, a lookup or download failure, an invalid
-    /// certificate, policy fetching turned off, or a policy that is not valid (e.g. no version, mode or max_age).
+    /// certificate, policy fetching turned off, a policy that is not valid (e.g. no version, mode or max_age), or a version
+    /// or mode in the wrong case, which only some senders accept.
     /// </summary>
     PolicyNotRead,
 
@@ -164,6 +165,15 @@ public sealed class MtaStsAnalyzer(IDnsResolver resolver, IMtaStsPolicyFetcher? 
                 "id= (1–32 letters and digits) is required; change it whenever the policy changes so senders fetch the new one."));
         }
 
+        // The version and the mode are case-sensitive (RFC 8461 §3.1 and §3.2). Not every sender is that strict, so the
+        // policy is still checked, but it can't be counted on.
+        var inexact = !string.Equals(records[0].Split(';')[0].TrimEnd(), "v=STSv1", StringComparison.Ordinal);
+        if (inexact)
+        {
+            findings.Add(new Finding(Severity.Warning, FindingCode.MtaStsInvalidRecord, "Version tag should be exactly \"v=STSv1\"",
+                "The record must begin with v=STSv1, in this case and without spaces. Some senders ignore other spellings, and MTA-STS with them."));
+        }
+
         var details = new List<ReportRow> { new("Policy id", id ?? "missing", true) };
         if (fetcher is null)
         {
@@ -219,6 +229,12 @@ public sealed class MtaStsAnalyzer(IDnsResolver resolver, IMtaStsPolicyFetcher? 
         {
             findings.Add(new Finding(Severity.Error, FindingCode.MtaStsPolicyInvalid, mode is null ? "Policy has no mode" : $"Invalid mode \"{mode}\"", "mode must be enforce, testing or none."));
         }
+        else if (policy.Get("mode") != mode)
+        {
+            inexact = true;
+            findings.Add(new Finding(Severity.Warning, FindingCode.MtaStsPolicyInvalid, $"Mode should be lower-case: \"{mode}\"",
+                $"The policy says \"mode: {policy.Get("mode")}\". The mode is case-sensitive, so some senders ignore the policy."));
+        }
 
         if (!long.TryParse(maxAgeText, NumberStyles.None, CultureInfo.InvariantCulture, out var maxAge) || maxAge > 31557600)
         {
@@ -265,16 +281,16 @@ public sealed class MtaStsAnalyzer(IDnsResolver resolver, IMtaStsPolicyFetcher? 
         details.Add(new ReportRow("MX patterns", patterns.Count == 0 ? "none" : string.Join(", ", patterns), true));
         details.Add(new ReportRow("Max age", maxAgeText is null ? "missing" : $"{maxAgeText} seconds"));
         // Senders ignore a policy behind an invalid record or an invalid certificate, and an invalid policy (no
-        // version, no valid max_age…; RFC 8461 §3.2), whatever mode it declares.
+        // version, no valid max_age…; RFC 8461 §3.2), whatever mode it declares. Some also ignore one in the wrong case.
         var invalidPolicy = findings.Any(f => f.Code == FindingCode.MtaStsPolicyInvalid && f.Severity == Severity.Error);
-        var policyMode = invalidRecord || invalidCertificate || invalidPolicy ? MtaStsMode.PolicyNotRead : mode switch
+        var policyMode = invalidRecord || invalidCertificate || invalidPolicy || inexact ? MtaStsMode.PolicyNotRead : mode switch
         {
             "enforce" => MtaStsMode.Enforce,
             "testing" => MtaStsMode.Testing,
             "none" => MtaStsMode.None,
             _ => MtaStsMode.PolicyNotRead,
         };
-        return new MtaStsResult(section with { Summary = mode ?? "Invalid policy", Details = details, Findings = findings }, policyMode);
+        return new MtaStsResult(section with { Summary = mode is null ? "Invalid policy" : inexact ? $"{mode}, ignored by some senders" : mode, Details = details, Findings = findings }, policyMode);
     }
 
     /// <summary>Parses the <c>key: value</c> lines of a policy file; lines without a colon are skipped.</summary>

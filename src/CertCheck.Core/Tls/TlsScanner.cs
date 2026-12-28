@@ -259,7 +259,7 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
                     legacy = await Task.Run(() => Handshake(addresses, port, serverName, null, request.Timeout, collect: true, request.StartTls,
                         handshakeToken, legacy: true), handshakeToken).ConfigureAwait(false);
                 }
-                catch (TlsScanException) when (request.StartTls != StartTlsProtocol.None)
+                catch (TlsScanException)
                 {
                     // The second connection didn't get as far as the handshake (refused, 421 at the greeting…). The
                     // first one did, so its handshake error is the result rather than the retry's failure.
@@ -516,26 +516,27 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
     /// The failure kind when an address accepts the connection and closes it before the connection is reported, i.e.
     /// the failure the first send or receive would have given.
     /// </param>
+    /// <param name="createSocket">Creates the socket for an address family, for tests; null for a TCP socket.</param>
     /// <returns>The connected socket, which the caller owns.</returns>
     /// <exception cref="TlsScanException">
     /// No address accepted the connection (<see cref="TlsFailureKind.ConnectFailed"/>), or one accepted it and closed
     /// it at once (<paramref name="closedKind"/>).
     /// </exception>
     internal static Socket Connect(IPAddress[] addresses, int port, TimeSpan timeout, CancellationToken cancellationToken, out IPAddress connectedTo,
-        TlsFailureKind closedKind = TlsFailureKind.Other)
+        TlsFailureKind closedKind = TlsFailureKind.Other, Func<AddressFamily, Socket>? createSocket = null)
     {
         Exception? last = null;
         foreach (var address in addresses)
         {
-            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
-            {
-                NoDelay = true,
-                ReceiveTimeout = (int)timeout.TotalMilliseconds,
-                SendTimeout = (int)timeout.TotalMilliseconds,
-            };
-
+            Socket? socket = null;
             try
             {
+                // Fails when the system has no support for the address family, e.g. IPv6 turned off in the kernel.
+                socket = createSocket?.Invoke(address.AddressFamily) ?? new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                socket.NoDelay = true;
+                socket.ReceiveTimeout = (int)timeout.TotalMilliseconds;
+                socket.SendTimeout = (int)timeout.TotalMilliseconds;
+
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 cts.CancelAfter(timeout);
                 socket.ConnectAsync(new IPEndPoint(address, port), cts.Token).AsTask().GetAwaiter().GetResult();
@@ -544,7 +545,7 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                socket.Dispose();
+                socket?.Dispose();
                 last = new TimeoutException($"Connection to {address}:{port} timed out.");
             }
             catch (SocketException ex) when (ex.SocketErrorCode is SocketError.ConnectionReset or SocketError.Shutdown or SocketError.ConnectionAborted)
@@ -552,17 +553,17 @@ public sealed class TlsScanner(ITrustStore trustStore, IRevocationTransport? rev
                 // The server completed the TCP handshake, then reset the connection before the connect was reported
                 // (Linux then fails the connect with ECONNRESET or EPIPE; Windows reports it as connected). The port is
                 // open, so this is not a connection failure, and like a connection that succeeds it ends the search.
-                socket.Dispose();
+                socket?.Dispose();
                 throw new TlsScanException($"{address}:{port} accepted the connection and closed it at once: {ex.Message}", ex, closedKind);
             }
             catch (SocketException ex)
             {
-                socket.Dispose();
+                socket?.Dispose();
                 last = new TlsScanException($"Connection to {address}:{port} failed: {ex.Message}", ex);
             }
             catch
             {
-                socket.Dispose();
+                socket?.Dispose();
                 throw;
             }
         }

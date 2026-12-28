@@ -517,4 +517,43 @@ public sealed class DnssecSourceTests
 
         await Assert.ThrowsAsync<DnsInputException>(() => checker.CheckAsync(new DnssecRequest { Name = "bad name!" }, Ct));
     }
+
+    /// <summary>
+    /// Verifies that the walk skips a lame server, one that answers without authority, records or a referral down, and
+    /// asks the zone's next one; with only lame servers there is no answer, rather than a proof that is missing.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, false, DnssecStatus.Secure)]
+    [InlineData(true, true, false, DnssecStatus.Secure)]
+    [InlineData(false, false, false, DnssecStatus.Insecure)]
+    [InlineData(true, false, true, DnssecStatus.Indeterminate)]
+    public async Task AuthoritativeSource_LameServer_IsSkipped(bool signed, bool upwardReferral, bool allLame, DnssecStatus expected)
+    {
+        var network = TestDnssecNetwork.Standard();
+        if (!signed)
+        {
+            network.Zone("example.test").Keys.Clear();
+        }
+
+        network.Zone("example.test").Add("@ 3600 IN NS ns2.example.test.");
+        network.Zone("test").Add("example.test. 3600 IN NS ns2.example.test.");
+        using var servers = new TestAuthoritativeServers(network);
+        network.SignAll();
+        List<WireRecord> referral = upwardReferral ? [new WireRecord(DnsName.Root, RrType.NS, 1, 3600, DnsName.Parse("ns.root.test").ToWire())] : [];
+        foreach (var server in allLame ? new[] { "ns1.example.test", "ns2.example.test" } : ["ns1.example.test"])
+        {
+            servers.Server(server).Handler = q => new DnsMessage
+            {
+                Id = q.Id, IsResponse = true, QuestionName = q.QuestionName, QuestionType = q.QuestionType, Authority = referral, HasEdns = true,
+            };
+        }
+
+        var result = await new DnssecValidator(servers.Source(), network.Anchors).ValidateAsync(DnsName.Parse("www.example.test"), RrType.A, Now, Ct);
+
+        Assert.True(result.Status == expected, $"{result.Status}: {result.Reason}");
+        if (allLame)
+        {
+            Assert.Contains("isn't authoritative for example.test (lame delegation)", result.Reason);
+        }
+    }
 }

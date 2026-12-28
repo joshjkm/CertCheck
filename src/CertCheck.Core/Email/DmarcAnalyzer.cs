@@ -21,6 +21,11 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
     /// <summary>The tags receivers know; any other tag is reported as unknown.</summary>
     private static readonly HashSet<string> KnownTags = ["v", "p", "sp", "np", "rua", "ruf", "adkim", "aspf", "pct", "fo", "rf", "ri", "psd", "t"];
 
+    /// <summary>
+    /// The most report destinations in other domains whose authorization is looked up, which bounds the check's time.
+    /// </summary>
+    public const int MaxReportDestinations = 20;
+
     /// <summary>Finds and checks the DMARC policy that applies to a domain.</summary>
     /// <param name="domain">The mail domain.</param>
     /// <param name="cancellationToken">Cancels the lookups.</param>
@@ -53,7 +58,7 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
             }
 
             var txt = response.TxtStrings();
-            var dmarc = txt.Where(t => t.TrimStart().StartsWith("v=DMARC1", StringComparison.OrdinalIgnoreCase)).ToList();
+            var dmarc = txt.Where(IsDmarcRecord).ToList();
             if (dmarc.Count > 0)
             {
                 foundAt = candidate;
@@ -116,7 +121,7 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
         var findings = new List<Finding>();
         var record = records[0];
         var (tags, invalid) = TagList.Parse(record);
-        if (!record.TrimStart().StartsWith("v=DMARC1", StringComparison.Ordinal) || tags.FirstOrDefault().Key != "v")
+        if (!record.TrimStart().StartsWith('v') || tags.FirstOrDefault() is not { Key: "v", Value: { } version } || !version.StartsWith("DMARC1", StringComparison.Ordinal))
         {
             findings.Add(new Finding(Severity.Warning, FindingCode.DmarcSyntaxError, "Version tag should be exactly \"v=DMARC1\"",
                 "The record must begin with v=DMARC1 (upper-case DMARC). Some receivers ignore other spellings."));
@@ -134,23 +139,39 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
 
         var policy = tags.Get("p")?.ToLowerInvariant();
         var subdomainPolicy = tags.Get("sp")?.ToLowerInvariant();
-        var effective = inherited ? subdomainPolicy ?? policy : policy;
+        var nonexistentPolicy = tags.Get("np")?.ToLowerInvariant();
         var details = new List<ReportRow>();
+        var rua = Addresses(tags.Get("rua"));
+        var ruf = Addresses(tags.Get("ruf"));
+
+        // RFC 7489 §6.6.3 (and RFC 9989 §4.10.1, which adds np=): with an invalid policy tag, whichever it is, receivers
+        // don't apply the others either. They act as if the policy were none, or without rua= ignore the record.
+        var invalidPolicy = !IsPolicy(policy) || (subdomainPolicy is not null && !IsPolicy(subdomainPolicy)) || (nonexistentPolicy is not null && !IsPolicy(nonexistentPolicy));
+        var effective = invalidPolicy ? null : inherited ? subdomainPolicy ?? policy : policy;
+        var consequence = rua.Any(IsReportUri)
+            ? "Receivers then treat the whole record as p=none: mail that fails DMARC is delivered normally."
+            : "Receivers then ignore the whole record, since it has no valid rua= either: DMARC doesn't protect the domain.";
 
         if (policy is null)
         {
             findings.Add(new Finding(Severity.Error, FindingCode.DmarcSyntaxError, "No policy (p=)",
-                "The p= tag is required (p=none, p=quarantine or p=reject). Without it, receivers may ignore the record."));
+                $"The p= tag is required (p=none, p=quarantine or p=reject). {consequence}"));
         }
-        else if (policy is not ("none" or "quarantine" or "reject"))
+        else if (!IsPolicy(policy))
         {
-            findings.Add(new Finding(Severity.Error, FindingCode.DmarcSyntaxError, $"Invalid policy p={policy}", "p= must be none, quarantine or reject."));
-            effective = null;
+            findings.Add(new Finding(Severity.Error, FindingCode.DmarcSyntaxError, $"Invalid policy p={policy}", $"p= must be none, quarantine or reject. {consequence}"));
         }
 
-        if (subdomainPolicy is not null and not ("none" or "quarantine" or "reject"))
+        if (subdomainPolicy is not null && !IsPolicy(subdomainPolicy))
         {
-            findings.Add(new Finding(Severity.Error, FindingCode.DmarcSyntaxError, $"Invalid subdomain policy sp={subdomainPolicy}", "sp= must be none, quarantine or reject."));
+            findings.Add(new Finding(Severity.Error, FindingCode.DmarcSyntaxError, $"Invalid subdomain policy sp={subdomainPolicy}",
+                $"sp= must be none, quarantine or reject. {consequence}"));
+        }
+
+        if (nonexistentPolicy is not null && !IsPolicy(nonexistentPolicy))
+        {
+            findings.Add(new Finding(Severity.Error, FindingCode.DmarcSyntaxError, $"Invalid policy for nonexistent subdomains np={nonexistentPolicy}",
+                $"np= must be none, quarantine or reject. {consequence} Receivers that don't know np= (added by RFC 9989) ignore only this tag."));
         }
 
         details.Add(new ReportRow("Policy", Describe(policy)));
@@ -162,11 +183,19 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
         if (inherited)
         {
             findings.Add(new Finding(Severity.Info, FindingCode.DmarcInherited, $"Policy inherited from {foundAt}",
-                $"{domain} has no DMARC record of its own, so receivers use {foundAt}'s record and its subdomain policy: {Describe(effective)}."));
+                $"{domain} has no DMARC record of its own, so receivers use {foundAt}'s record" +
+                (invalidPolicy ? ", which has an invalid policy." : $" and its subdomain policy: {Describe(effective)}.")));
         }
 
+        // Test mode lowers the policy by one level (RFC 9989 §4.7); older receivers don't know the tag. It has no effect on none.
+        var testMode = effective is "quarantine" or "reject" && string.Equals(tags.Get("t"), "y", StringComparison.OrdinalIgnoreCase);
         switch (effective)
         {
+            case "quarantine" or "reject" when testMode:
+                findings.Add(new Finding(Severity.Warning, FindingCode.DmarcPartial, $"Test mode: p={effective} isn't fully applied (t=y)",
+                    $"Receivers that follow RFC 9989 treat mail that fails DMARC as if the policy were {(effective == "reject" ? "quarantine" : "none")}; older ones ignore t= and apply {effective}. " +
+                    "Remove t=y once you're confident."));
+                break;
             case "none":
                 findings.Add(new Finding(Severity.Warning, FindingCode.DmarcPolicyNone, "Policy is p=none (monitoring only)",
                     "Mail that fails DMARC is still delivered normally; the record only produces reports. Once the reports show that all legitimate mail " +
@@ -180,7 +209,7 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
                 break;
         }
 
-        if (!inherited && policy is "quarantine" or "reject" && subdomainPolicy == "none")
+        if (!inherited && effective is "quarantine" or "reject" && subdomainPolicy == "none")
         {
             findings.Add(new Finding(Severity.Info, FindingCode.DmarcSubdomainWeaker, "Subdomains are only monitored (sp=none)",
                 $"Mail from subdomains of {domain} that fails DMARC is still delivered. Spoofers can use made-up subdomains; consider sp=quarantine or sp=reject."));
@@ -196,7 +225,7 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
             else if (pct < 100 && effective is "quarantine" or "reject")
             {
                 findings.Add(new Finding(Severity.Warning, FindingCode.DmarcPartial, $"Policy applies to only {pct}% of failing mail (pct={pct})",
-                    "The rest is treated as p=none. Use pct=100 (or remove pct) once you're confident."));
+                    $"The rest is treated as {(effective == "reject" ? "p=quarantine" : "p=none")} (RFC 7489 §6.6.4). Use pct=100 (or remove pct) once you're confident."));
                 details.Add(new ReportRow("Applied to", $"{pct}% of failing mail"));
             }
         }
@@ -212,8 +241,6 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
             details.Add(new ReportRow(label, value == "s" ? "Strict" : "Relaxed"));
         }
 
-        var rua = Addresses(tags.Get("rua"));
-        var ruf = Addresses(tags.Get("ruf"));
         details.Add(new ReportRow("Aggregate reports (rua)", rua.Count == 0 ? "Not requested" : string.Join(", ", rua), rua.Count > 0));
         if (ruf.Count > 0)
         {
@@ -234,6 +261,27 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
             Details = details,
             Findings = findings,
         };
+    }
+
+    /// <summary>
+    /// Returns whether a TXT string is a DMARC record: it starts with <c>v=DMARC1</c>, with or without spaces around the
+    /// equals sign, in any case.
+    /// </summary>
+    private static bool IsDmarcRecord(string text)
+    {
+        var parts = text.Split('=', 2);
+        return parts.Length == 2 && parts[0].Trim().Equals("v", StringComparison.OrdinalIgnoreCase) &&
+               parts[1].TrimStart().StartsWith("DMARC1", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Returns whether a value is one that <c>p=</c>, <c>sp=</c> and <c>np=</c> may have.</summary>
+    private static bool IsPolicy(string? value) => value is "none" or "quarantine" or "reject";
+
+    /// <summary>Returns whether a report address is a valid URI, whatever its scheme, ignoring its size limit.</summary>
+    private static bool IsReportUri(string text)
+    {
+        var uri = text.Split('!')[0];
+        return uri.Contains(':') && Uri.TryCreate(uri, UriKind.Absolute, out var parsed) && (parsed.Scheme != Uri.UriSchemeMailto || uri.Contains('@'));
     }
 
     /// <summary>Describes a policy value for the report, e.g. <c>quarantine (spam folder)</c>.</summary>
@@ -259,6 +307,7 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
     {
         var findings = new List<Finding>();
         var destinations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var skipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var uri in uris)
         {
             if (!uri.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
@@ -286,6 +335,12 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
                 continue;
             }
 
+            if (destinations.Count >= MaxReportDestinations)
+            {
+                skipped.Add(destination);
+                continue;
+            }
+
             try
             {
                 destinations[destination] = DnsNames.Normalize($"{policyDomain}._report._dmarc.{destination}");
@@ -306,12 +361,18 @@ public sealed class DmarcAnalyzer(IDnsResolver resolver, PublicSuffixList? publi
                 continue;
             }
 
-            findings.Add(response.TxtStrings().Any(t => t.TrimStart().StartsWith("v=DMARC1", StringComparison.OrdinalIgnoreCase))
+            findings.Add(response.TxtStrings().Any(IsDmarcRecord)
                 ? new Finding(Severity.Ok, FindingCode.DmarcReportsAuthorized, $"{destination} accepts reports for {policyDomain}",
                     $"Authorization record found at {name}.")
                 : new Finding(Severity.Warning, FindingCode.DmarcReportsUnauthorized, $"Reports to {destination} won't be sent",
                     $"Report addresses in another organization's domain must authorize receiving reports for {policyDomain} with a TXT record \"v=DMARC1\" at {name}. " +
                     "Without it, receivers drop the reports. Report services normally publish this when you sign up; ask the provider."));
+        }
+
+        if (skipped.Count > 0)
+        {
+            findings.Add(new Finding(Severity.Info, FindingCode.EmailLookupFailed, $"{skipped.Count} report {(skipped.Count == 1 ? "destination" : "destinations")} not checked",
+                $"Only the first {MaxReportDestinations} other domains that reports go to are checked for authorization, to keep the check's time bounded. Not checked: {EmailChecker.NameSome(skipped)}."));
         }
 
         return findings;

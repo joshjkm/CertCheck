@@ -365,10 +365,11 @@ public static class TestCrl
     /// </param>
     /// <param name="scope">When set, adds an Issuing Distribution Point limiting what the CRL covers.</param>
     /// <param name="criticalExtension">When set, adds a critical extension with this OID and a NULL value.</param>
+    /// <param name="freshestCrlUrl">When set, adds a Freshest CRL extension with this delta CRL URL.</param>
     /// <returns>The DER CRL.</returns>
     public static byte[] BuildRaw(TestCert issuer, IEnumerable<(TestCert Certificate, int? Reason)> entries,
         DateTimeOffset? thisUpdate = null, DateTimeOffset? nextUpdate = null, int crlNumber = 1, int? baseCrlNumber = null,
-        TestCrlScope? scope = null, string? criticalExtension = null)
+        TestCrlScope? scope = null, string? criticalExtension = null, string? freshestCrlUrl = null)
     {
         var generator = issuer.Key switch
         {
@@ -436,6 +437,11 @@ public static class TestCrl
                     empty.WriteNull();
                     WriteExtension(tbs, criticalExtension, true, empty);
                 }
+
+                if (freshestCrlUrl is not null)
+                {
+                    WriteExtension(tbs, "2.5.29.46", false, DistributionPoints(freshestCrlUrl)); // freshestCRL
+                }
             }
         }
 
@@ -449,6 +455,21 @@ public static class TestCrl
         }
 
         return crl.Encode();
+    }
+
+    /// <summary>Encodes RFC 5280 §4.2.1.13 CRLDistributionPoints with one point that has one URI.</summary>
+    private static AsnWriter DistributionPoints(string uri)
+    {
+        var writer = new AsnWriter(AsnEncodingRules.DER);
+        using (writer.PushSequence())
+        using (writer.PushSequence())
+        using (writer.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, true))) // distributionPoint
+        using (writer.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, true))) // fullName
+        {
+            writer.WriteCharacterString(UniversalTagNumber.IA5String, uri, new Asn1Tag(TagClass.ContextSpecific, 6));
+        }
+
+        return writer;
     }
 
     /// <summary>

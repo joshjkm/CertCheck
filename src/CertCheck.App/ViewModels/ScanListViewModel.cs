@@ -264,8 +264,8 @@ public sealed partial class ScanListViewModel : ViewModelBase
     {
         var lines = new List<string> { "Target\tResult\tExpires\tChain" };
         lines.AddRange(Rows.Select(r => string.Join('\t', new[] { r.Target, r.ResultText, r.ExpiresText, r.ChainText }.Select(Flatten))));
-        await _platform.CopyTextAsync(string.Join("\n", lines));
-        Status = "The table was copied to the clipboard.";
+        Status = await _platform.TryCopyTextAsync(string.Join("\n", lines),
+            "The table was copied to the clipboard.");
     }
 
     /// <summary>Replaces tabs and line breaks with spaces, so a value stays in its cell when pasted.</summary>

@@ -3,6 +3,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using CertCheck.App.Services;
 using CertCheck.App.ViewModels;
+using CertCheck.Core.Generation;
 using CertCheck.Core.Pfx;
 using CertCheck.Core.Revocation;
 using CertCheck.Core.Tests.Infrastructure;
@@ -820,6 +821,180 @@ public sealed class VerifyViewModelTests : IDisposable
         await vm.OpenFilesCommand.ExecuteAsync(null);
 
         Assert.Contains("broken.p7b: PKCS#7 bundle could not be read.", vm.InputMessage);
+    }
+
+    /// <summary>
+    /// Verifies that a clipboard or picker that fails (e.g. while another program holds the clipboard) is reported: an
+    /// exception from a command would end the app.
+    /// </summary>
+    [Fact]
+    public async Task ClipboardAndPickerFailures_AreReported()
+    {
+        var vm = CreateViewModel();
+        vm.CertificateText = Pki.Leaf.CertPem;
+        await vm.AnalyzeAsync();
+        _platform.Failure = new TimeoutException("CLIPBRD_E_CANT_OPEN");
+        var folder = vm.OutputFolder;
+
+        await vm.CopyChainCommand.ExecuteAsync(null);
+        await vm.BrowseOutputFolderCommand.ExecuteAsync(null);
+        await vm.OpenFilesCommand.ExecuteAsync(null);
+
+        Assert.StartsWith("Could not copy to the clipboard", vm.FetchStatus);
+        Assert.StartsWith("Could not choose a folder", vm.ExportMessage);
+        Assert.False(vm.ExportSucceeded);
+        Assert.Equal(folder, vm.OutputFolder);
+        Assert.Equal("CLIPBRD_E_CANT_OPEN", vm.InputMessage);
+    }
+
+    /// <summary>
+    /// Verifies that the outcome of a revocation check isn't left standing beside another certificate, whether pasted or
+    /// loaded from a scan.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevocationStatusLine_GoesWithTheCertificatesItDescribes(bool load)
+    {
+        var pki = RevocationPki.Instance;
+        var vm = CreateViewModel(trust: pki.TrustStore(), revocation: pki.HealthyTransport(out _, out _));
+        vm.CertificateText = pki.Leaf.CertPem;
+        vm.ChainText = pki.Intermediate.CertPem;
+        await vm.AnalyzeAsync();
+        await vm.CheckRevocationCommand.ExecuteAsync(null);
+        Assert.Contains("no certificate in the chain has been revoked", vm.FetchStatus);
+
+        if (load)
+        {
+            vm.LoadChain(pki.RevokedLeaf.CertPem, pki.Intermediate.CertPem);
+        }
+        else
+        {
+            vm.CertificateText = pki.RevokedLeaf.CertPem;
+        }
+
+        await vm.AnalyzeAsync();
+        Assert.Null(vm.FetchStatus);
+    }
+
+    /// <summary>Verifies that a check that ends after its certificate was edited doesn't clear the new one.</summary>
+    [Fact]
+    public async Task CheckRevocation_WhenTheCertificateIsEditedMeanwhile_AsksToCheckAgain()
+    {
+        var pki = RevocationPki.Instance;
+        var transport = new BlockingRevocationTransport(pki.HealthyTransport(out _, out _));
+        var vm = CreateViewModel(trust: pki.TrustStore(), revocation: transport);
+        vm.CertificateText = pki.Leaf.CertPem;
+        vm.ChainText = pki.Intermediate.CertPem;
+        await vm.AnalyzeAsync();
+
+        var check = vm.CheckRevocationCommand.ExecuteAsync(null);
+        await transport.Started.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+        vm.CertificateText = pki.RevokedLeaf.CertPem;
+        transport.Release();
+        await check.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+
+        Assert.Contains("Check again", vm.FetchStatus);
+    }
+
+    /// <summary>
+    /// Verifies that a certificate known to be revoked stays revoked, and blocks exports, when a later check can't reach
+    /// the CA, and that a good answer (e.g. a hold that was removed) lifts it.
+    /// </summary>
+    [Fact]
+    public async Task RevokedCertificate_StaysRevokedUntilTheCaSaysOtherwise()
+    {
+        var pki = RevocationPki.Instance;
+        IRevocationTransport transport = pki.HealthyTransport(out _, out _);
+        var vm = CreateViewModel(trust: pki.TrustStore(), revocation: new SwitchingRevocationTransport(() => transport));
+        vm.CertificateText = pki.RevokedLeaf.CertPem + pki.Intermediate.CertPem;
+        vm.KeyText = pki.RevokedLeaf.KeyPem;
+        await vm.AnalyzeAsync();
+        await vm.CheckRevocationCommand.ExecuteAsync(null);
+        Assert.Contains("revoked", vm.ExportBlockedReason);
+
+        transport = new FakeRevocationTransport();
+        await vm.CheckRevocationCommand.ExecuteAsync(null);
+        Assert.Contains("revoked", vm.ExportBlockedReason);
+        Assert.Equal(Severity.Error, vm.Verdict!.Severity);
+        Assert.StartsWith("Revoked by the CA", vm.FetchStatus);
+
+        transport = pki.HealthyTransport(out var responder, out _);
+        responder.Set(pki.RevokedLeaf, TestCertStatus.Good);
+        await vm.CheckRevocationCommand.ExecuteAsync(null);
+        Assert.Null(vm.ExportBlockedReason);
+    }
+
+    /// <summary>
+    /// Verifies that no PFX is built from inputs that differ from the ones analyzed, and that analyzing them, also after an
+    /// analysis that failed, makes it possible again.
+    /// </summary>
+    [Fact]
+    public async Task BuildPfx_WaitsForTheAnalysisOfChangedInputs()
+    {
+        var fail = false;
+        var trust = Pki.TrustStore();
+        var vm = CreateViewModel(trustSource: () => fail ? throw new InvalidOperationException("no store") : trust);
+        vm.CertificateText = Pki.Leaf.CertPem + Pki.Intermediate.CertPem;
+        vm.KeyText = Pki.Leaf.KeyPem;
+        vm.PfxPassword = vm.PfxPasswordConfirm = "passw0rd";
+        await vm.AnalyzeAsync();
+        Assert.True(vm.BuildPfxCommand.CanExecute(null));
+
+        var changes = 0;
+        vm.BuildPfxCommand.CanExecuteChanged += (_, _) => changes++;
+        vm.CertificateText = Pki.OtherLeaf.CertPem + Pki.Intermediate.CertPem;
+        Assert.False(vm.BuildPfxCommand.CanExecute(null));
+        Assert.True(changes > 0);
+        await vm.BuildPfxCommand.ExecuteAsync(null);
+        Assert.False(vm.ExportSucceeded);
+        Assert.False(Directory.Exists(_temp.Path));
+
+        vm.CertificateText = Pki.Leaf.CertPem + "\n" + Pki.Intermediate.CertPem;
+        fail = true;
+        await vm.AnalyzeAsync();
+        Assert.False(vm.BuildPfxCommand.CanExecute(null));
+
+        fail = false;
+        changes = 0;
+        await vm.AnalyzeAsync();
+        Assert.True(changes > 0);
+        Assert.True(vm.BuildPfxCommand.CanExecute(null));
+
+        // The host names don't change what is exported.
+        vm.HostNames = "www.example.test";
+        Assert.True(vm.BuildPfxCommand.CanExecute(null));
+        await vm.BuildPfxCommand.ExecuteAsync(null);
+        Assert.True(vm.ExportSucceeded, vm.ExportMessage);
+    }
+
+    /// <summary>
+    /// Verifies that when a PEM file can't be written after the PFX, the message names the PFX left behind, and not a file
+    /// that was already there.
+    /// </summary>
+    [Fact]
+    public async Task BuildPfx_ThatFailsHalfway_NamesTheFilesWritten()
+    {
+        var vm = CreateViewModel();
+        vm.CertificateText = Pki.Leaf.CertPem + Pki.Intermediate.CertPem;
+        vm.KeyText = Pki.Leaf.KeyPem;
+        vm.PfxPassword = vm.PfxPasswordConfirm = "passw0rd";
+        await vm.AnalyzeAsync();
+        // Folders in the way of the .crt file, whichever second the export starts in.
+        for (var i = 0; i < 60; i++)
+        {
+            var stem = Path.Combine(_temp.Path, $"www.example.test_{CertFileNaming.Timestamp(DateTime.Now.AddSeconds(i))}");
+            Directory.CreateDirectory(stem + ".crt");
+            await File.WriteAllTextAsync(stem + ".note", "earlier", TestContext.Current.CancellationToken);
+        }
+
+        await vm.BuildPfxCommand.ExecuteAsync(null);
+
+        Assert.False(vm.ExportSucceeded);
+        var pfx = Assert.Single(Directory.GetFiles(_temp.Path, "*.pfx"));
+        Assert.StartsWith("The export did not finish", vm.ExportMessage);
+        Assert.Contains(Path.GetFileName(pfx), vm.ExportMessage);
+        Assert.DoesNotContain(".note", vm.ExportMessage);
     }
 
     /// <summary>

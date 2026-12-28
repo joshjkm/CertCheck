@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using CertCheck.Core.Revocation;
 using CertCheck.Core.Tests.Infrastructure;
@@ -408,6 +409,43 @@ public class RevocationTests
         Assert.Contains("out of date", leaf.Attempts[0].Message);
     }
 
+    /// <summary>
+    /// Verifies that a <c>good</c> response without a nextUpdate time is only trusted while it is recent, so an old one
+    /// can't be stapled for ever.
+    /// </summary>
+    [Theory]
+    [InlineData(6, RevocationStatus.Good)]
+    [InlineData(8, RevocationStatus.Unknown)]
+    public async Task GoodStapleWithoutNextUpdate_MustBeRecent(int days, RevocationStatus expected)
+    {
+        var responder = new OcspTestResponder(Pki.Intermediate) { ThisUpdateOffset = TimeSpan.FromDays(-days), NextUpdateOffset = null };
+        var transport = Pki.HealthyTransport(out var issuing, out _);
+        issuing.Set(Pki.Leaf, TestCertStatus.Revoked, DateTimeOffset.UtcNow.AddDays(-1));
+
+        var leaf = (await CheckAsync(transport, Pki.Leaf, responder.Set(Pki.Leaf, TestCertStatus.Good).CreateResponse(Pki.Leaf))).Results[0];
+
+        Assert.Equal(expected, leaf.Attempts[0].Status);
+        if (expected == RevocationStatus.Unknown)
+        {
+            Assert.Contains("no expiry time", leaf.Attempts[0].Message);
+            Assert.Equal(RevocationStatus.Revoked, leaf.Status);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a <c>revoked</c> response without a nextUpdate time counts whatever its age.
+    /// </summary>
+    [Fact]
+    public async Task OldRevokedResponseWithoutNextUpdate_StillCounts()
+    {
+        var responder = new OcspTestResponder(Pki.Intermediate) { ThisUpdateOffset = TimeSpan.FromDays(-400), NextUpdateOffset = null };
+        var staple = responder.Set(Pki.Leaf, TestCertStatus.Revoked, DateTimeOffset.UtcNow.AddDays(-401)).CreateResponse(Pki.Leaf);
+
+        var leaf = (await CheckAsync(null, Pki.Leaf, staple)).Results[0];
+
+        Assert.Equal(RevocationStatus.Revoked, leaf.Status);
+    }
+
     /// <summary>Verifies that an OCSP response about a different certificate is rejected.</summary>
     [Fact]
     public async Task ResponseAboutAnotherCertificate_IsRejected()
@@ -480,6 +518,45 @@ public class RevocationTests
         Assert.Equal(RevocationStatus.Revoked, leaf.Status);
         Assert.Equal(RevocationMethod.DeltaCrl, leaf.Decisive!.Method);
         Assert.Equal(4, leaf.Decisive.ReasonCode);
+    }
+
+    /// <summary>
+    /// Verifies that the delta CRL named in the complete CRL's own Freshest CRL extension, where Active Directory
+    /// Certificate Services puts it, is consulted for a certificate that names none: also when the delta CRL's scope is
+    /// its own address, and to release a hold.
+    /// </summary>
+    [Theory]
+    [InlineData(null, 1, false, RevocationStatus.Revoked)]
+    [InlineData(null, 1, true, RevocationStatus.Revoked)]
+    [InlineData(6, 8, false, RevocationStatus.Good)]
+    public async Task DeltaCrlNamedInTheCrl_IsConsulted(int? crlReason, int deltaReason, bool scoped, RevocationStatus expected)
+    {
+        var transport = new FakeRevocationTransport()
+            .AddCrl(RevocationPki.IssuingCrlUrl, TestCrl.BuildRaw(Pki.Intermediate, crlReason is null ? [] : [(Pki.Leaf, crlReason)],
+                freshestCrlUrl: RevocationPki.IssuingDeltaCrlUrl))
+            .AddCrl(RevocationPki.IssuingDeltaCrlUrl, TestCrl.BuildRaw(Pki.Intermediate, [(Pki.Leaf, deltaReason)], crlNumber: 2, baseCrlNumber: 1,
+                scope: scoped ? new TestCrlScope([RevocationPki.IssuingDeltaCrlUrl]) : null));
+
+        var leaf = (await CheckAsync(transport, Pki.Leaf, depth: 2)).Results[0];
+
+        Assert.Equal(expected, leaf.Status);
+        Assert.Equal(expected, Assert.Single(leaf.Attempts, a => a.Method == RevocationMethod.DeltaCrl).Status);
+    }
+
+    /// <summary>
+    /// Verifies that a delta CRL named in both the certificate and the complete CRL is consulted once.
+    /// </summary>
+    [Fact]
+    public async Task DeltaCrlNamedInBothPlaces_IsConsultedOnce()
+    {
+        // It can't be downloaded, so every address is tried.
+        var transport = new FakeRevocationTransport()
+            .AddCrl(RevocationPki.IssuingCrlUrl, TestCrl.BuildRaw(Pki.Intermediate, [], freshestCrlUrl: RevocationPki.IssuingDeltaCrlUrl));
+
+        var leaf = (await CheckAsync(transport, Pki.CrlOnlyLeaf, depth: 2)).Results[0];
+
+        Assert.Equal(RevocationStatus.Good, leaf.Status);
+        Assert.Single(leaf.Attempts, a => a.Method == RevocationMethod.DeltaCrl);
     }
 
     /// <summary>
@@ -813,6 +890,28 @@ public class RevocationTests
 
         Assert.Equal(RevocationStatus.Revoked, leaf.Status);
         Assert.Null(leaf.Decisive!.ReasonCode);
+    }
+
+    /// <summary>
+    /// Verifies that a PEM CRL marked as encrypted is read with an empty passphrase instead of OpenSSL prompting for one
+    /// on the console, which would block the check for ever.
+    /// </summary>
+    [Fact]
+    public async Task PemEncodedCrl_MarkedAsEncrypted_DoesNotPrompt()
+    {
+        // Encrypted with an empty passphrase, so it is only read when that is what OpenSSL is given.
+        var salt = Convert.FromHexString("00112233445566778899AABBCCDDEEFF");
+        var half = MD5.HashData(salt.AsSpan(0, 8));
+        using var aes = Aes.Create();
+        aes.Key = [.. half, .. MD5.HashData([.. half, .. salt.AsSpan(0, 8)])];
+        const string Begin = "-----BEGIN X509 CRL-----\n";
+        var pem = TestCrl.ToPem(aes.EncryptCbc(TestCrl.Build(Pki.Intermediate, []), salt))
+            .Replace(Begin, $"{Begin}Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,{Convert.ToHexString(salt)}\n\n", StringComparison.Ordinal);
+        var transport = new FakeRevocationTransport().AddCrl(RevocationPki.IssuingCrlUrl, System.Text.Encoding.ASCII.GetBytes(pem));
+
+        var leaf = (await CheckAsync(transport, Pki.CrlOnlyLeaf)).Results[0];
+
+        Assert.Equal(RevocationStatus.Good, leaf.Status);
     }
 
     // ---- Edge cases ----

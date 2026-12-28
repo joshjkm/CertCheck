@@ -132,7 +132,7 @@
 
   <!-- DNS server picker: type a server or pick a recent one; left empty, the system resolver is used. -->
   <DataTemplate x:Key="DnsServerTemplate" x:DataType="vm:DnsServerChoice">
-    <ComboBox IsEditable="True" HorizontalAlignment="Stretch" MinHeight="32"
+    <ComboBox IsEditable="True" AutomationProperties.Name="DNS server" HorizontalAlignment="Stretch" MinHeight="32"
               ItemsSource="{Binding Recent}" Text="{Binding Text}" PlaceholderText="{Binding Placeholder}"
               ToolTip.Tip="DNS server to query: an IP address (8.8.8.8), ip:port, [IPv6]:port or a host name. Leave empty to use the DNS servers configured on this computer. CertCheck sends the queries itself; the operating system's resolver and cache are not used." />
   </DataTemplate>

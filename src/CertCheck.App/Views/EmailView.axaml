@@ -105,7 +105,7 @@
     <Border Grid.Row="1" Classes="card" Margin="0,0,8,14">
       <StackPanel Spacing="12">
         <Grid ColumnDefinitions="*,Auto">
-          <TextBox Classes="big" Text="{Binding Domain}" PlaceholderText="example.com   ·   someone@example.com">
+          <TextBox Classes="big" Text="{Binding Domain}" AutomationProperties.Name="Domain or e-mail address" PlaceholderText="example.com   ·   someone@example.com">
             <TextBox.InnerLeftContent>
               <PathIcon Data="{StaticResource IconEmail}" Width="18" Height="18" Margin="12,0,0,0"
                         Foreground="{DynamicResource TextMutedBrush}" />
@@ -128,7 +128,7 @@
         <Grid ColumnDefinitions="3*,14,2*,18,Auto">
           <StackPanel>
             <TextBlock Classes="label" Text="DKIM selectors (optional)" />
-            <TextBox Text="{Binding Selectors}" PlaceholderText="selector1, google, s1 (common selectors are tried when empty)"
+            <TextBox Text="{Binding Selectors}" AutomationProperties.Name="DKIM selectors (optional)" PlaceholderText="selector1, google, s1 (common selectors are tried when empty)"
                      ToolTip.Tip="The s= value in a message's DKIM-Signature header. Selectors can't be listed from DNS, so without one CertCheck tries the names common mail services use." />
           </StackPanel>
           <StackPanel Grid.Column="2">

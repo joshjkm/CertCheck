@@ -307,7 +307,6 @@ public sealed partial class DnsLookupViewModel : ViewModelBase
     /// <summary>Shows a lookup result with the DNSSEC validation of each queried type.</summary>
     private void Apply(DnsLookupResult result, Dictionary<DnsRecordType, DnssecResult> dnssec)
     {
-        _result = result;
         var title = result.ReverseOf is null ? result.QueryName : $"{result.ReverseOf} ({result.QueryName})";
         ResultTitle = title;
         Responses.Clear();
@@ -322,6 +321,7 @@ public sealed partial class DnsLookupViewModel : ViewModelBase
         }
 
         var findings = result.Findings.Concat(DnssecFindings(dnssec.Values.ToList())).ToList();
+        _result = result with { Findings = findings }; // The copied text includes the DNSSEC validation too.
         Findings.Clear();
         foreach (var finding in FindingViewModel.Sort(findings))
         {
@@ -334,7 +334,7 @@ public sealed partial class DnsLookupViewModel : ViewModelBase
             ? new VerdictViewModel(problems[0].Severity, problems[0].Title,
                 problems.Count > 1 ? $"plus {VerdictViewModel.Plural(problems.Count - 1, "more finding")} below" : problems[0].Detail.Split('\n')[0])
             : new VerdictViewModel(Severity.Ok, title,
-                $"{VerdictViewModel.Plural(records, "record")} from {result.Server}{(result.ComparisonServer is null ? string.Empty : $", same answers as {result.ComparisonServer}")}.");
+                $"{VerdictViewModel.Plural(records, "record")} from {result.Server}{(findings.Any(f => f.Code == FindingCode.DnsAnswersMatch) ? $", same answers as {result.ComparisonServer}" : string.Empty)}.");
         HasResult = true;
     }
 
@@ -390,8 +390,8 @@ public sealed partial class DnsLookupViewModel : ViewModelBase
     {
         if (_result is not null)
         {
-            await _platform.CopyTextAsync(DnsLookup.ToText(_result));
-            Status = "The results were copied to the clipboard (dig-style text).";
+            Status = await _platform.TryCopyTextAsync(DnsLookup.ToText(_result),
+                "The results were copied to the clipboard (dig-style text).");
         }
     }
 }

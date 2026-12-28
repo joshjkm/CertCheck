@@ -10,7 +10,10 @@ namespace CertCheck.Core.Generation;
 /// <summary>Input for a new private key + certificate signing request.</summary>
 public sealed record CsrRequest
 {
-    /// <summary>Gets the common name (CN), usually the main host name, e.g. www.example.com.</summary>
+    /// <summary>
+    /// Gets the common name (CN), usually the main host name, e.g. www.example.com. An internationalized host name is
+    /// written to the subject in its punycode form, like in the SANs.
+    /// </summary>
     public required string CommonName { get; init; }
 
     /// <summary>
@@ -130,14 +133,15 @@ public static partial class CsrGenerator
     public static IReadOnlyList<string> Validate(CsrRequest request)
     {
         var problems = new List<string>();
-        var cn = request.CommonName?.Trim() ?? string.Empty;
+        var cn = CommonNameValue(request);
         if (cn.Length == 0)
         {
             problems.Add("Common Name is required (usually the main host name, e.g. www.example.com).");
         }
         else if (cn.Length > 64)
         {
-            problems.Add("Common Name must be 64 characters or fewer.");
+            problems.Add("Common Name must be 64 characters or fewer" +
+                         (cn == request.CommonName.Trim() ? "." : $" in the form certificates carry it ({cn})."));
         }
 
         if (!string.IsNullOrWhiteSpace(request.Country) && !Regex.IsMatch(request.Country.Trim(), "^[A-Za-z]{2}$"))
@@ -486,12 +490,25 @@ public static partial class CsrGenerator
             yield return ("OU", request.OrganizationalUnit.Trim());
         }
 
-        yield return ("CN", request.CommonName.Trim());
+        yield return ("CN", CommonNameValue(request));
 
         if (!string.IsNullOrWhiteSpace(request.Email))
         {
             yield return ("emailAddress", request.Email.Trim());
         }
+    }
+
+    /// <summary>
+    /// Returns the common name for the subject: an internationalized host name in its punycode form, the same as in the
+    /// SANs (public CAs require the common name to be a copy of one), anything else as entered. A single word that isn't
+    /// added to the SANs is a plain name (e.g. "Müller") rather than a host name.
+    /// </summary>
+    private static string CommonNameValue(CsrRequest request)
+    {
+        var name = request.CommonName?.Trim() ?? string.Empty;
+        return !name.All(char.IsAscii) && TryParseSan(name, out var entry, out _) && (request.IncludeCommonNameInSans || entry!.Value.Contains('.'))
+            ? entry!.Value
+            : name;
     }
 
     /// <summary>Appends a UTF-8 attribute to a subject name.</summary>

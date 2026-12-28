@@ -16,6 +16,12 @@ namespace CertCheck.Core.Dns.Dnssec;
 /// <param name="limits">The bounds for each check (default: the <see cref="DnssecLimits"/> defaults).</param>
 public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireRecord>? anchors = null, DnssecLimits? limits = null)
 {
+    /// <summary>
+    /// Gets the function that verifies one signature (default: <see cref="DnssecCrypto.Verify"/>); the tests replace it
+    /// to act like a system that disables an algorithm.
+    /// </summary>
+    internal SignatureVerifier Verifier { get; init; } = DnssecCrypto.Verify;
+
     /// <summary>Validates the <paramref name="type"/> records of <paramref name="name"/>.</summary>
     /// <param name="name">The name to check.</param>
     /// <param name="type">The record type to check.</param>
@@ -25,7 +31,7 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
     /// <exception cref="OperationCanceledException">The caller cancelled.</exception>
     public async Task<DnssecResult> ValidateAsync(DnsName name, int type, DateTimeOffset? now = null, CancellationToken cancellationToken = default)
     {
-        var run = new Run(source, anchors ?? TrustAnchors.Root, limits ?? new DnssecLimits(), now ?? DateTimeOffset.UtcNow, cancellationToken);
+        var run = new Run(source, anchors ?? TrustAnchors.Root, limits ?? new DnssecLimits(), now ?? DateTimeOffset.UtcNow, Verifier, cancellationToken);
         try
         {
             return await run.ValidateAsync(name, type).ConfigureAwait(false);
@@ -53,8 +59,10 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
     /// <param name="anchors">The root trust anchors as DS records.</param>
     /// <param name="limits">The bounds for the check.</param>
     /// <param name="now">The time to check signature validity at.</param>
+    /// <param name="verifier">Verifies one signature.</param>
     /// <param name="callerToken">The caller's cancellation token.</param>
-    private sealed class Run(IDnssecSource source, IReadOnlyList<WireRecord> anchors, DnssecLimits limits, DateTimeOffset now, CancellationToken callerToken)
+    private sealed class Run(IDnssecSource source, IReadOnlyList<WireRecord> anchors, DnssecLimits limits, DateTimeOffset now, SignatureVerifier verifier,
+        CancellationToken callerToken)
         : IDisposable
     {
         /// <summary>Cancels the check on the caller's token or after <see cref="DnssecLimits.MaxDuration"/>.</summary>
@@ -357,9 +365,14 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             if (sigs.Count == 0)
             {
                 var holder = await ZoneOfAsync(owner).ConfigureAwait(false);
-                var zoneName = holder.Name;
-                var zone = await ZoneAsync(zoneName).ConfigureAwait(false);
-                if (zone.Status == DnssecStatus.Secure && holder.Failure is { } failure)
+                var (zone, lookupFailure) = (await ZoneAsync(holder.Name).ConfigureAwait(false), holder.Failure);
+                if (zone.Status == DnssecStatus.Secure && lookupFailure is null)
+                {
+                    (zone, lookupFailure) = await DelegatedZoneAsync(zone, owner, type).ConfigureAwait(false);
+                }
+
+                var zoneName = zone.Zone;
+                if (zone.Status == DnssecStatus.Secure && lookupFailure is { } failure)
                 {
                     return new RrsetResult(owner, type, rrset, [], zoneName, DnssecStatus.Indeterminate,
                         $"the {what} records have no signature (RRSIG), and whether they are in an unsigned zone isn't known: {LookupFailure(failure)}")
@@ -388,17 +401,24 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             var valid = infos.Where(i => i.State == SignatureState.Valid).ToList();
             if (valid.Count == 0)
             {
-                return new RrsetResult(owner, type, rrset, infos, signer, DnssecStatus.Bogus, SignatureFailure(what, infos, link));
+                return Unverifiable(infos) is { } algorithm
+                    ? new RrsetResult(owner, type, rrset, infos, signer, DnssecStatus.Indeterminate, UnverifiableText(what, algorithm))
+                    : new RrsetResult(owner, type, rrset, infos, signer, DnssecStatus.Bogus, SignatureFailure(what, infos, link));
             }
 
             var findings = new List<Finding>();
-            SignatureHygiene(valid, rrset.Min(r => r.Ttl), what, findings);
-            AlgorithmCoverage(link, valid, what, findings);
+            if (IsBelowTopLevel(signer))
+            {
+                SignatureHygiene(valid, rrset.Min(r => r.Ttl), what, findings);
+                AlgorithmCoverage(link, infos, what, findings);
+            }
 
             var labels = valid[0].Data.Labels;
             if (labels < owner.LabelCount - (owner.IsWildcard ? 1 : 0))
             {
-                var proof = Denial.WildcardAnswer(owner, labels, signer, await VerifiedDenialRecordsAsync(response.Authority, link).ConfigureAwait(false));
+                var proofSignatures = new List<SignatureInfo>();
+                var proof = Denial.WildcardAnswer(owner, labels, signer, await VerifiedDenialRecordsAsync(response.Authority, link, proofSignatures).ConfigureAwait(false));
+                proof = CheckableProof(proof, proofSignatures);
                 if (proof.Outcome != DenialOutcome.Proven)
                 {
                     var wildcard = owner.Ancestor(labels).Prepend("*");
@@ -453,6 +473,20 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             var findings = new List<Finding>();
             if (!authority.Any(r => r.Type is RrType.NSEC or RrType.NSEC3))
             {
+                var (delegated, lookupFailure) = await DelegatedZoneAsync(zone, name, type).ConfigureAwait(false);
+                if (delegated.Status != DnssecStatus.Secure)
+                {
+                    return new DenialInfo(name, type, nameError, delegated.Zone, records, [], null, delegated.Status, ZoneReason(delegated)) { FailedQueryRcode = delegated.FailedQueryRcode };
+                }
+
+                zoneName = delegated.Zone;
+                if (lookupFailure is not null)
+                {
+                    return new DenialInfo(name, type, nameError, zoneName, records, [], null, DnssecStatus.Indeterminate,
+                        $"{Capitalize(what)}, but the answer has no signed proof, and whether the name is in an unsigned zone isn't known: {LookupFailure(lookupFailure)}")
+                    { FailedQueryRcode = lookupFailure.Rcode };
+                }
+
                 return new DenialInfo(name, type, nameError, zoneName, records, signatures, null, DnssecStatus.Bogus,
                     $"{Capitalize(what)}, but the answer has no NSEC or NSEC3 records to prove it, although {zoneName} is signed")
                 { Findings = findings };
@@ -460,12 +494,22 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
 
             if (proofRecords.Count == 0)
             {
+                if (Unverifiable(signatures) is { } algorithm)
+                {
+                    return new DenialInfo(name, type, nameError, zoneName, records, signatures, null, DnssecStatus.Indeterminate,
+                        $"{Capitalize(what)}, but {UnverifiableText("the NSEC/NSEC3 records", algorithm)}") { Findings = findings };
+                }
+
                 return new DenialInfo(name, type, nameError, zoneName, records, signatures, null, DnssecStatus.Bogus,
                     $"{Capitalize(what)}, but the signatures over the NSEC/NSEC3 records don't verify ({Describe(signatures)})") { Findings = findings };
             }
 
-            var proof = nameError ? Denial.NameError(name, zoneName, proofRecords) : Denial.NoData(name, type, zoneName, proofRecords);
-            Nsec3Hygiene(proofRecords, zoneName, findings);
+            var proof = CheckableProof(nameError ? Denial.NameError(name, zoneName, proofRecords) : Denial.NoData(name, type, zoneName, proofRecords), signatures);
+            if (IsBelowTopLevel(zoneName))
+            {
+                Nsec3Hygiene(proofRecords, zoneName, findings);
+            }
+
             var status = proof.Outcome switch
             {
                 DenialOutcome.Proven => DnssecStatus.Secure,
@@ -516,7 +560,7 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
         private sealed record HoldingZone(DnsName Name, WireResponse? Failure);
 
         /// <summary>Says which query for the zone that holds a name failed, and how.</summary>
-        private static string LookupFailure(WireResponse failure) => $"the SOA query for {failure.Query.Name} failed ({failure.StatusText})";
+        private static string LookupFailure(WireResponse failure) => $"the {RrType.Name(failure.Query.Type)} query for {failure.Query.Name} failed ({failure.StatusText})";
 
         /// <summary>
         /// Returns the zone that holds <paramref name="name"/> (from the SOA a resolver returns for it), looked up once
@@ -566,6 +610,46 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
 
             var parent = await ZoneOfAsync(name.Parent).ConfigureAwait(false);
             return response.Rcode is 0 or 3 ? parent : parent with { Failure = response };
+        }
+
+        /// <summary>
+        /// Looks for a zone cut between a secure zone and a name whose records came without signatures, by asking for the
+        /// DS records of each name on the way down. The SOA doesn't always show the cut: some name servers (load
+        /// balancers, for example) answer SOA queries without any record.
+        /// </summary>
+        /// <param name="zone">The closest zone known above the name.</param>
+        /// <param name="name">The name the records are at.</param>
+        /// <param name="type">The type of the records; DS records belong to the parent zone.</param>
+        /// <returns>
+        /// The deepest zone found, which isn't secure when a proven unsigned delegation (or a broken zone) is on the way,
+        /// and the DS query that failed, when that keeps it unknown. The zone given when there is no cut.
+        /// </returns>
+        private async Task<(ZoneLink Zone, WireResponse? Failure)> DelegatedZoneAsync(ZoneLink zone, DnsName name, int type)
+        {
+            var deepest = type == RrType.DS ? name.LabelCount - 1 : name.LabelCount;
+            for (var labels = zone.Zone.LabelCount + 1; labels <= deepest && zone.Status == DnssecStatus.Secure; labels++)
+            {
+                var candidate = name.Ancestor(labels);
+                var response = await QueryAsync(candidate, RrType.DS).ConfigureAwait(false);
+                if (!response.Responded || response.Rcode is not (0 or 3))
+                {
+                    return (zone, response);
+                }
+
+                if (!response.Answer.Any(r => r.Type == RrType.DS && r.Owner == candidate))
+                {
+                    // Without a proof that this is a delegation, the missing signatures stay a failure.
+                    var proof = Denial.NoData(candidate, RrType.DS, zone.Zone, await VerifiedDenialRecordsAsync(response.Authority, zone).ConfigureAwait(false));
+                    if (proof.Outcome == DenialOutcome.Bogus || proof is { Outcome: DenialOutcome.Proven, IsDelegation: false })
+                    {
+                        continue;
+                    }
+                }
+
+                zone = await ZoneAsync(candidate).ConfigureAwait(false);
+            }
+
+            return (zone, null);
         }
 
         /// <summary>
@@ -645,7 +729,6 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
                     with { Ds = dsInfos, Keys = keyInfos, KeySignatures = infos };
             }
 
-            SignatureHygiene(infos.Where(i => i.State == SignatureState.Valid).ToList(), keys.Min(k => k.Ttl), "the root DNSKEY set", findings);
             return Link(DnsName.Root, DnssecStatus.Secure, "the root keys match the trust anchors", findings) with
             {
                 Ds = dsInfos,
@@ -712,6 +795,11 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             var dsSigs = Check(Signatures(response.Answer, zone, RrType.DS), ds, parent.ValidKeys);
             if (!dsSigs.Any(s => s.State == SignatureState.Valid))
             {
+                if (Unverifiable(dsSigs) is { } dsAlgorithm)
+                {
+                    return Link(zone, DnssecStatus.Indeterminate, UnverifiableText($"the DS records of {zone} in {parentName}", dsAlgorithm)) with { Parent = parentName, DsSignatures = dsSigs };
+                }
+
                 return Link(zone, DnssecStatus.Bogus, SignatureFailure($"the DS records of {zone} in {parentName}", dsSigs, parent)) with { Parent = parentName, DsSignatures = dsSigs };
             }
 
@@ -730,10 +818,8 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
                 return new DsInfo(d.Record, data, match?.AsDnsKey().KeyTag, DnssecCrypto.IsSupportedAlgorithm(data.Algorithm) && DnssecCrypto.IsSupportedDigest(data.DigestType));
             }).ToList();
             var findings = new List<Finding>();
-            if (zone.LabelCount >= 2)
+            if (IsBelowTopLevel(zone))
             {
-                // The root and the top-level domains aren't something a user can change: findings about them would only
-                // be noise.
                 DsHygiene(zone, parentName, dsInfos, findings);
             }
 
@@ -782,6 +868,11 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
 
             if (!keySigs.Any(s => s.State == SignatureState.Valid))
             {
+                if (Unverifiable(keySigs) is { } keyAlgorithm)
+                {
+                    return baseLink with { Status = DnssecStatus.Indeterminate, Reason = UnverifiableText($"the DNSKEY set of {zone}", keyAlgorithm) };
+                }
+
                 var signedByOthers = Check(Signatures(keyResponse.Answer, zone, RrType.DNSKEY), keys, keys).Any(s => s.State == SignatureState.Valid);
                 return baseLink with
                 {
@@ -791,20 +882,18 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
                 };
             }
 
-            if (zone.LabelCount >= 2)
+            if (IsBelowTopLevel(zone))
             {
                 KeyHygiene(zone, keyInfos, findings);
-            }
-
-            var validKeySigs = keySigs.Where(s => s.State == SignatureState.Valid).ToList();
-            SignatureHygiene(validKeySigs, keys.Min(k => k.Ttl), $"the DNSKEY set of {zone}", findings);
-            var dsAlgorithms = usable.Where(d => d.MatchedKeyTag is not null).Select(d => d.Data.Algorithm).Distinct();
-            var missing = dsAlgorithms.Except(validKeySigs.Select(s => s.Data.Algorithm)).ToList();
-            if (missing.Count > 0)
-            {
-                findings.Add(new Finding(Severity.Warning, FindingCode.DnssecAlgorithmNotSigning, $"{zone}: the DNSKEY set isn't signed with every DS algorithm",
-                    $"The DS records use {string.Join(", ", missing.Select(DnssecCrypto.AlgorithmName))}, but no valid signature over the DNSKEY set uses it (RFC 4035 §2.2). " +
-                    "Strict validators reject the zone. Usually an algorithm rollover done in the wrong order: sign with the new algorithm before its DS is published, and remove the old DS before the old key."));
+                SignatureHygiene(keySigs.Where(s => s.State == SignatureState.Valid).ToList(), keys.Min(k => k.Ttl), $"the DNSKEY set of {zone}", findings);
+                var dsAlgorithms = usable.Where(d => d.MatchedKeyTag is not null).Select(d => d.Data.Algorithm).Distinct();
+                var missing = dsAlgorithms.Except(SigningAlgorithms(keySigs)).ToList();
+                if (missing.Count > 0)
+                {
+                    findings.Add(new Finding(Severity.Warning, FindingCode.DnssecAlgorithmNotSigning, $"{zone}: the DNSKEY set isn't signed with every DS algorithm",
+                        $"The DS records use {string.Join(", ", missing.Select(DnssecCrypto.AlgorithmName))}, but no valid signature over the DNSKEY set uses it (RFC 4035 §2.2). " +
+                        "Strict validators reject the zone. Usually an algorithm rollover done in the wrong order: sign with the new algorithm before its DS is published, and remove the old DS before the old key."));
+                }
             }
 
             return baseLink with
@@ -842,7 +931,7 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             var parentName = parent.Zone;
             var signatures = new List<SignatureInfo>();
             var records = await VerifiedDenialRecordsAsync(response.Authority, parent, signatures).ConfigureAwait(false);
-            var proof = Denial.NoData(zone, RrType.DS, parentName, records);
+            var proof = CheckableProof(Denial.NoData(zone, RrType.DS, parentName, records), signatures);
             var keys = await KeysOfAsync(zone).ConfigureAwait(false);
             var findings = new List<Finding>();
             var link = Link(zone, DnssecStatus.Insecure, string.Empty, findings) with { Parent = parentName, DsSignatures = signatures, Keys = Keys(keys, [], []) };
@@ -856,7 +945,7 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
                                  $"If {zone} is meant to be a zone of its own, add its NS records to {parentName}",
                     };
                 case DenialOutcome.Proven or DenialOutcome.OptOut:
-                    if (link.Keys.Count > 0)
+                    if (link.Keys.Count > 0 && IsBelowTopLevel(zone))
                     {
                         findings.Add(new Finding(Severity.Warning, FindingCode.DnssecSignedWithoutDs, $"{zone} is signed, but its parent has no DS record for it",
                             $"{zone} publishes DNSKEY records ({string.Join(", ", link.Keys.Select(k => k.Data.KeyTag))}), but {parentName} has no DS record, " +
@@ -936,7 +1025,11 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             var findings = link.Findings.ToList();
             var cdsRecords = cds.Answer.Where(r => r.Type == RrType.CDS && r.Owner == zoneName).ToList();
             var cdnskeyRecords = cdnskey.Answer.Where(r => r.Type == RrType.CDNSKEY && r.Owner == zoneName).ToList();
-            CdsHygiene(link, cds, cdsRecords, cdnskey, cdnskeyRecords, findings);
+            if (IsBelowTopLevel(zoneName))
+            {
+                CdsHygiene(link, cds, cdsRecords, cdnskey, cdnskeyRecords, findings);
+            }
+
             var nsec3 = param.Answer.FirstOrDefault(r => r.Type == RrType.NSEC3PARAM && r.Owner == zoneName) is { } p ? TryParse(p.AsNsec3Param) : null;
             _zones[zoneName] = new Lazy<Task<ZoneLink>>(Task.FromResult(link with { Cds = cdsRecords, Cdnskey = cdnskeyRecords, Nsec3 = nsec3, Findings = findings }));
         }
@@ -948,12 +1041,58 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
 
         // ---- Checks and hygiene ----
 
+        /// <summary>
+        /// Returns whether a zone is below the top-level domains. The root and the top-level domains aren't something a
+        /// user can change: findings about them would only be noise.
+        /// </summary>
+        private static bool IsBelowTopLevel(DnsName zone) => zone.LabelCount >= 2;
+
+        /// <summary>
+        /// Returns whether a signature couldn't be verified on this computer, though validators in general support its
+        /// algorithm: OpenSSL refuses it, e.g. RSA/SHA-1 where the system's crypto policy disables SHA-1 signatures.
+        /// </summary>
+        private static bool IsUnverifiable(SignatureInfo signature) =>
+            signature.State == SignatureState.UnsupportedAlgorithm && DnssecCrypto.IsSupportedAlgorithm(signature.Data.Algorithm);
+
+        /// <summary>
+        /// Returns the name of the algorithm that keeps signatures from being checked on this computer, when that is why
+        /// none is valid; null when a signature with an algorithm that can be checked here fails.
+        /// </summary>
+        private static string? Unverifiable(List<SignatureInfo> infos)
+        {
+            var unverifiable = infos.Where(IsUnverifiable).ToList();
+            return unverifiable.Count > 0 && !infos.Any(i => i.State is SignatureState.BadSignature or SignatureState.Expired or SignatureState.NotYetValid &&
+                                                             unverifiable.All(u => u.Data.Algorithm != i.Data.Algorithm))
+                ? unverifiable[0].AlgorithmName
+                : null;
+        }
+
+        /// <summary>Explains that signatures can't be checked on this computer (see <see cref="Unverifiable"/>).</summary>
+        private static string UnverifiableText(string what, string algorithm) =>
+            $"the signatures over {what} use {algorithm}, which OpenSSL can't verify on this computer (its crypto policy probably disables it)";
+
+        /// <summary>
+        /// Returns a failed proof as one that can't be checked when signatures over its records can't be verified on this
+        /// computer, and any other proof as it is.
+        /// </summary>
+        private static DenialResult CheckableProof(DenialResult proof, List<SignatureInfo> signatures) =>
+            proof.Outcome == DenialOutcome.Bogus && Unverifiable(signatures) is { } algorithm
+                ? proof with { Outcome = DenialOutcome.Indeterminate, Reason = UnverifiableText("the NSEC/NSEC3 records", algorithm) }
+                : proof;
+
+        /// <summary>
+        /// Returns the algorithms that sign an RRset: those of the valid signatures, and of those that can't be verified on
+        /// this computer.
+        /// </summary>
+        private static IEnumerable<int> SigningAlgorithms(List<SignatureInfo> infos) =>
+            infos.Where(i => i.State == SignatureState.Valid || IsUnverifiable(i)).Select(i => i.Data.Algorithm);
+
         /// <summary>Checks each signature over an RRset with the given keys.</summary>
         private List<SignatureInfo> Check(List<WireRecord> sigs, List<WireRecord> rrset, IReadOnlyList<WireRecord> keys) =>
             sigs.Select(s =>
             {
                 var data = s.AsRrsig();
-                var state = RrsigCheck.Check(s, rrset, keys, now, out _);
+                var state = RrsigCheck.Check(s, rrset, keys, now, verifier, out _);
                 return new SignatureInfo(s, data, state, data.InceptionDate(now), data.ExpirationDate(now));
             }).ToList();
 
@@ -980,6 +1119,15 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
             return data is not null && data.KeyTag == ds.KeyTag && data.Algorithm == ds.Algorithm &&
                    DnssecCrypto.DsDigest(ds.DigestType, zone, key.Rdata) is { } digest && digest.AsSpan().SequenceEqual(ds.Digest);
         }
+
+        /// <summary>
+        /// Returns whether a DS record is for a key, by its key tag and algorithm alone when its digest type is one CertCheck
+        /// can't compute.
+        /// </summary>
+        private static bool PointsTo(DsData ds, DnsName zone, WireRecord key) =>
+            DnssecCrypto.IsSupportedDigest(ds.DigestType)
+                ? MatchesDs(ds, zone, key)
+                : TryParse(key.AsDnsKey) is { } data && data.KeyTag == ds.KeyTag && data.Algorithm == ds.Algorithm;
 
         /// <summary>
         /// Describes DNSKEY records for the report: their size, whether a DS matches them, and whether they made a
@@ -1061,11 +1209,11 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
         /// <summary>
         /// Adds a finding when an RRset isn't validly signed with every algorithm of the zone's keys (RFC 4035 §2.2).
         /// </summary>
-        private static void AlgorithmCoverage(ZoneLink zone, List<SignatureInfo> valid, string what, List<Finding> findings)
+        private static void AlgorithmCoverage(ZoneLink zone, List<SignatureInfo> infos, string what, List<Finding> findings)
         {
             var algorithms = zone.Keys.Where(k => k.Data is { IsZoneKey: true, IsRevoked: false } && DnssecCrypto.IsSupportedAlgorithm(k.Data.Algorithm))
                 .Select(k => k.Data.Algorithm).Distinct();
-            var missing = algorithms.Except(valid.Select(v => v.Data.Algorithm)).ToList();
+            var missing = algorithms.Except(SigningAlgorithms(infos)).ToList();
             if (missing.Count > 0)
             {
                 findings.Add(new Finding(Severity.Warning, FindingCode.DnssecAlgorithmNotSigning, $"The {what} records aren't signed with every algorithm of {zone.Zone}'s keys",
@@ -1166,6 +1314,17 @@ public sealed class DnssecValidator(IDnssecSource source, IReadOnlyList<WireReco
                 findings.Add(new Finding(Severity.Info, FindingCode.DnssecCdsPending, $"{zone}: CDS records differ from the DS records at the parent",
                     $"The zone asks for DS {string.Join(", ", cdsData.Select(d => d.KeyTag).Distinct())} (CDS), but the parent has {(link.Ds.Count == 0 ? "none" : string.Join(", ", link.Ds.Select(d => d.Data.KeyTag).Distinct()))}. " +
                     "A key rollover is waiting for the parent (or registrar) to pick up the change; if the parent doesn't scan CDS, update the DS by hand."));
+            }
+            else if (cdsData.Count == 0)
+            {
+                // Some zones only publish CDNSKEY, for a parent that makes the DS itself.
+                var pending = cdnskeyRecords.Where(r => !link.Ds.Any(d => PointsTo(d.Data, zone, r))).Select(r => TryParse(r.AsDnsKey)).OfType<DnsKeyData>().ToList();
+                if (pending.Count > 0)
+                {
+                    findings.Add(new Finding(Severity.Info, FindingCode.DnssecCdsPending, $"{zone}: CDNSKEY records differ from the DS records at the parent",
+                        $"The zone asks for a DS for key {string.Join(", ", pending.Select(k => k.KeyTag).Distinct())} (CDNSKEY), but the parent has {(link.Ds.Count == 0 ? "none" : string.Join(", ", link.Ds.Select(d => d.Data.KeyTag).Distinct()))}. " +
+                        "A key rollover is waiting for the parent (or registrar) to pick up the change; if the parent doesn't scan CDNSKEY, update the DS by hand."));
+                }
             }
 
             var signed = Signatures(cds.Answer, zone, RrType.CDS).Concat(Signatures(cdnskey.Answer, zone, RrType.CDNSKEY)).ToList();

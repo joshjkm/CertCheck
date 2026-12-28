@@ -106,14 +106,15 @@ public static class TlsaMatcher
         // must match (RFC 7672 §3.1.2 and §3.2.2).
         var accepted = names ?? (scan.ServerName is { } scannedAs ? [scannedAs] : []);
         var nameMatches = MatchesAnyName(served[0], accepted);
-        var chain = scan.Analysis.Chain.Select(e => e.Certificate).ToList();
         string? taProblem = null;
         foreach (var record in usable.Where(r => r.Usage == 2))
         {
-            foreach (var certificate in served.Skip(1).Where(c => Matches(record, c)))
+            foreach (var certificate in served.Skip(1).Where(c => c.Sha256Fingerprint != served[0].Sha256Fingerprint && Matches(record, c)))
             {
-                var anchor = chain.FindIndex(c => c.Sha256Fingerprint == certificate.Sha256Fingerprint);
-                if (anchor < 0)
+                // Not looked up in scan.Analysis.Chain, which ends at this computer's own copy of a root even when the
+                // server sends a cross-signed one.
+                var (error, unrelated) = PathError(served, certificate, now ?? DateTimeOffset.UtcNow);
+                if (unrelated)
                 {
                     taProblem = $"TLSA {record.Parameters} matches {certificate.DisplayName}, which the server sends but which doesn't issue its certificate";
                     continue;
@@ -125,7 +126,7 @@ public static class TlsaMatcher
                     continue;
                 }
 
-                if (PathError(chain, anchor, served, now ?? DateTimeOffset.UtcNow) is { } error)
+                if (error is not null)
                 {
                     taProblem = $"TLSA {record.Parameters} matches the CA {certificate.DisplayName}, but the certificates up to it don't validate: {error} " +
                                 "(DANE-TA checks their dates and CA constraints; only DANE-EE ignores them)";
@@ -142,34 +143,38 @@ public static class TlsaMatcher
     }
 
     /// <summary>
-    /// Validates the PKIX path from the server's certificate up to the DANE-TA trust anchor,
-    /// <paramref name="chain"/>[<paramref name="anchor"/>] (RFC 6698 §2.1.1, RFC 7671 §5.2): signatures, dates, CA
-    /// constraints and path lengths, with only that certificate trusted, so the certificates above it do not count.
-    /// Like a sender, it uses only the certificates the server sent.
+    /// Validates the PKIX path from the server's certificate up to the DANE-TA trust anchor <paramref name="anchor"/>
+    /// (RFC 6698 §2.1.1, RFC 7671 §5.2): signatures, dates, CA constraints and path lengths, with only that certificate
+    /// trusted, so the certificates above it do not count. Like a sender, it uses only the certificates the server sent.
     /// </summary>
-    /// <returns>Why the path is not valid, e.g. "certificate has expired (mail.example.com)"; otherwise null.</returns>
-    private static string? PathError(List<CertificateInfo> chain, int anchor, IReadOnlyList<CertificateInfo> served, DateTimeOffset now)
+    /// <param name="served">The certificates the server sent, its own first.</param>
+    /// <param name="anchor">The certificate among them that a DANE-TA record matches.</param>
+    /// <param name="now">The time the certificates' dates are checked at.</param>
+    /// <returns>
+    /// Why the path is not valid, e.g. "certificate has expired (mail.example.com)", or null when it is; and whether that
+    /// is because the certificates don't lead to the anchor at all.
+    /// </returns>
+    private static (string? Error, bool Unrelated) PathError(IReadOnlyList<CertificateInfo> served, CertificateInfo anchor, DateTimeOffset now)
     {
-        var path = new List<OsslCertificate>();
+        var certificates = new List<OsslCertificate>();
         try
         {
-            var sent = served.Select(c => c.Sha256Fingerprint).ToHashSet(StringComparer.Ordinal);
-            path.AddRange(chain.Take(anchor + 1).Where((c, i) => i == 0 || i == anchor || sent.Contains(c.Sha256Fingerprint))
+            certificates.AddRange(served.Where((c, i) => i == 0 || c.Sha256Fingerprint != anchor.Sha256Fingerprint).Append(anchor)
                 .Select(c => OsslCertificate.FromPem(c.Pem)));
             using var store = LibCrypto.X509_STORE_new();
-            if (store.IsInvalid || LibCrypto.X509_STORE_add_cert(store, path[^1].Handle) != 1)
+            if (store.IsInvalid || LibCrypto.X509_STORE_add_cert(store, certificates[^1].Handle) != 1)
             {
                 throw OpenSslException.FromErrorQueue("Unable to create the trust anchor store");
             }
 
             using var untrusted = BorrowedStack.Create();
-            foreach (var intermediate in path.Skip(1).SkipLast(1))
+            foreach (var intermediate in certificates.Skip(1).SkipLast(1))
             {
                 untrusted.Push(intermediate.Handle);
             }
 
             using var ctx = LibCrypto.X509_STORE_CTX_new();
-            if (ctx.IsInvalid || LibCrypto.X509_STORE_CTX_init(ctx, store, path[0].Handle, untrusted) != 1)
+            if (ctx.IsInvalid || LibCrypto.X509_STORE_CTX_init(ctx, store, certificates[0].Handle, untrusted) != 1)
             {
                 throw OpenSslException.FromErrorQueue("Unable to initialize verification");
             }
@@ -182,20 +187,28 @@ public static class TlsaMatcher
             LibCrypto.X509_VERIFY_PARAM_set_time(parameters, now.ToUnixTimeSeconds());
             if (LibCrypto.X509_verify_cert(ctx) == 1)
             {
-                return null;
+                return (null, false);
             }
 
-            var error = MemoryBio.PtrToString(LibCrypto.X509_verify_cert_error_string(new CLong(LibCrypto.X509_STORE_CTX_get_error(ctx)))) ?? "verification failed";
-            var depth = LibCrypto.X509_STORE_CTX_get_error_depth(ctx);
-            return depth >= 0 && depth < path.Count ? $"{error} ({path[depth].Info.DisplayName})" : error;
+            var code = LibCrypto.X509_STORE_CTX_get_error(ctx);
+            var error = MemoryBio.PtrToString(LibCrypto.X509_verify_cert_error_string(new CLong(code))) ?? "verification failed";
+            if (LibCrypto.X509_STORE_CTX_get_current_cert(ctx) is var current and not 0)
+            {
+                using var failed = OsslCertificate.FromBorrowed(current);
+                error = $"{error} ({failed.Info.DisplayName})";
+            }
+
+            // X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT, DEPTH_ZERO_SELF_SIGNED_CERT, SELF_SIGNED_CERT_IN_CHAIN,
+            // UNABLE_TO_GET_ISSUER_CERT_LOCALLY and UNABLE_TO_VERIFY_LEAF_SIGNATURE: the path ends before the anchor.
+            return (error, code is 2 or 18 or 19 or 20 or 21);
         }
         catch (Exception ex) when (ex is OpenSslException or FormatException)
         {
-            return ex.Message;
+            return (ex.Message, false);
         }
         finally
         {
-            foreach (var certificate in path)
+            foreach (var certificate in certificates)
             {
                 certificate.Dispose();
             }
@@ -262,7 +275,7 @@ public static class TlsaMatcher
 /// <param name="TlsaName">The TLSA name used, e.g. <c>_25._tcp.mail.example.com</c>.</param>
 /// <param name="Status">The DNSSEC status of the TLSA lookup.</param>
 /// <param name="Records">The TLSA records found (malformed ones left out).</param>
-/// <param name="Applies">True when senders that support DANE use these records: the MX records, the host's addresses
+/// <param name="Applies">True when every sender that supports DANE uses these records: the MX records, the host's addresses
 /// and the TLSA records are all DNSSEC-secure.</param>
 /// <param name="LookupFailed">True when the TLSA lookup fails (bogus, or SERVFAIL); when DANE applies to the host,
 /// senders that use DANE hold the mail.</param>
@@ -278,13 +291,21 @@ public sealed record MailDane(string Host, string TlsaName, DnssecStatus Status,
     public const string MxBogus = "MX records fail DNSSEC";
     /// <summary>The <see cref="NotCheckedReason"/> when the host's addresses fail DNSSEC validation.</summary>
     public const string AddressesBogus = "addresses fail DNSSEC";
+    /// <summary>The <see cref="NotCheckedReason"/> when the MX host's name has no valid TLSA name.</summary>
+    public const string InvalidName = "invalid host name";
 
     /// <summary>
     /// Gets why it could not be determined whether senders use DANE for this host, or null when it could:
     /// <see cref="Inconclusive"/> (the DNSSEC check of the MX records, the host's addresses or the TLSA records),
-    /// <see cref="MxBogus"/> or <see cref="AddressesBogus"/>.
+    /// <see cref="MxBogus"/>, <see cref="AddressesBogus"/> or <see cref="InvalidName"/>.
     /// </summary>
     public string? NotCheckedReason { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether it is up to each sender to use the host's TLSA records, because the domain's MX
+    /// records aren't DNSSEC-signed (RFC 7672 §2.2.1).
+    /// </summary>
+    public bool SenderDecides { get; init; }
 
     /// <summary>Gets the host the TLSA records belong to: the MX host, or the name it is an alias for.</summary>
     public string TlsaHost => TlsaName.StartsWith(TlsaPrefix, StringComparison.Ordinal) ? TlsaName[TlsaPrefix.Length..] : Host;
@@ -297,6 +318,7 @@ public sealed record MailDane(string Host, string TlsaName, DnssecStatus Status,
         : NotChecked ? Records.Count > 0 ? $"DANE: TLSA published, not checked ({NotCheckedReason})" : $"DANE: not checked ({NotCheckedReason})"
         : Records.Count == 0 ? "DANE: not in use"
         : Applies ? $"DANE: {RecordsText}"
+        : SenderDecides ? "DANE: TLSA published, used by some senders only (MX records not signed)"
         : $"DANE: TLSA published but not used ({DnssecReport.StatusText(Status).ToLowerInvariant()})";
 
     /// <summary>Gets the records' parameters, with repeated ones counted, e.g. <c>3 1 1 ×6, 2 1 1</c>.</summary>
@@ -337,6 +359,15 @@ public sealed class DaneAnalyzer(DnssecValidator validator)
         var host = server.Host;
         var alias = server.AliasOf;
         var addressName = alias is null ? host : $"{host} (an alias of {alias})";
+        if (!HasTlsaName(host) || (alias is not null && !HasTlsaName(alias)))
+        {
+            // The names come from DNS, which can hold any bytes: one that is no host name must not end the whole check.
+            return new MailDane(host, MailDane.TlsaPrefix + host, DnssecStatus.Indeterminate, [], false, false,
+            [
+                new Finding(Severity.Info, FindingCode.DaneNotChecked, $"DANE for {host} wasn't checked",
+                    $"{addressName} contains characters that aren't allowed in a host name, or is too long to have TLSA records ({MailDane.TlsaPrefix}<mail server>). Check the MX record."),
+            ]) { NotCheckedReason = MailDane.InvalidName };
+        }
 
         // The host's A and AAAA addresses (senders connect over either; RFC 7672 §2.2.2), through its CNAME chain if it
         // is an alias, in which case the chain's own status counts (RFC 7672 §2.1.3).
@@ -366,20 +397,26 @@ public sealed class DaneAnalyzer(DnssecValidator validator)
                 "so senders that use them, and every sender that uses DANE, can't deliver mail to this server (RFC 7672 §2.1.2)."));
         }
 
-        // DANE does not apply when the MX records, the host's addresses or the TLSA records are proven unsigned,
-        // whatever the others are.
+        // DANE does not apply when the host's addresses or the TLSA records are proven unsigned, whatever the others are.
+        // When only the MX records are, each sender may choose to use it (RFC 7672 §2.2.1), and Postfix does by default.
         if (mx == DnssecStatus.Insecure || addressStatus == DnssecStatus.Insecure || tlsa.Status == DnssecStatus.Insecure)
         {
-            if (records.Count > 0)
+            var senderDecides = addressStatus != DnssecStatus.Insecure && tlsa.Status != DnssecStatus.Insecure;
+            if (records.Count > 0 && senderDecides)
             {
-                var why = mx == DnssecStatus.Insecure ? "the domain's MX records aren't DNSSEC-signed"
-                    : addressStatus == DnssecStatus.Insecure ? $"the addresses of {addressName} aren't DNSSEC-signed"
+                findings.Add(new Finding(Severity.Warning, FindingCode.DaneNotApplicable, $"Only some senders use the TLSA records for {host}",
+                    $"{tlsaName} has TLSA records, but the domain's MX records aren't DNSSEC-signed. Senders may use DANE for this server anyway (RFC 7672 §2.2.1), as current Postfix versions do by default; others don't. " +
+                    "Keep the records correct: a sender that uses them holds the mail when none matches. CertCheck didn't compare them with the server's certificate. Sign the domain with DNSSEC so that every sender that supports DANE uses them."));
+            }
+            else if (records.Count > 0)
+            {
+                var why = addressStatus == DnssecStatus.Insecure ? $"the addresses of {addressName} aren't DNSSEC-signed"
                     : "the TLSA records aren't DNSSEC-signed";
                 findings.Add(new Finding(Severity.Warning, FindingCode.DaneNotApplicable, $"TLSA records for {host} are ignored",
                     $"{tlsaName} has TLSA records, but {why}, so senders don't use DANE for this server (RFC 7672 §2.2). Sign the zones involved, or remove the TLSA records if DANE isn't meant to be used."));
             }
 
-            return new MailDane(host, tlsaName, tlsa.Status, records, false, false, findings);
+            return new MailDane(host, tlsaName, tlsa.Status, records, false, false, findings) { SenderDecides = records.Count > 0 && senderDecides };
         }
 
         // TLSA records proven absent: DANE is not in use, whatever the rest is.
@@ -450,6 +487,20 @@ public sealed class DaneAnalyzer(DnssecValidator validator)
 
         Hygiene(host, tlsaName, records, findings);
         return new MailDane(host, tlsaName, tlsa.Status, records, true, false, findings);
+    }
+
+    /// <summary>Returns whether a host has a valid name for TLSA records (<c>_25._tcp.&lt;host&gt;</c>).</summary>
+    private static bool HasTlsaName(string host)
+    {
+        try
+        {
+            DnsName.Parse(MailDane.TlsaPrefix + host);
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Looks up and validates the TLSA records for port 25 of a host (<c>_25._tcp.&lt;host&gt;</c>).</summary>

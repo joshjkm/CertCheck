@@ -12,6 +12,12 @@ internal static unsafe class OcspClient
     private static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(5);
 
     /// <summary>
+    /// How old a "good" response without a nextUpdate may be. Such a response never expires by itself, so without a
+    /// limit a server could staple one from before its certificate was revoked for ever.
+    /// </summary>
+    private static readonly TimeSpan MaxAgeWithoutNextUpdate = TimeSpan.FromDays(7);
+
+    /// <summary>
     /// Builds a DER encoded OCSP request with a SHA-1 CertID (RFC 5019). No nonce is sent, matching browsers and
     /// Windows: many responders serve pre-signed responses, and some reject requests that contain a nonce.
     /// </summary>
@@ -122,8 +128,10 @@ internal static unsafe class OcspClient
                 var produced = OsslNative.Asn1TimeToDateTime(thisUpdate);
                 DateTimeOffset? next = nextUpdate == 0 ? null : OsslNative.Asn1TimeToDateTime(nextUpdate);
                 // The checks of OpenSSL's OCSP_check_validity, made against the given time rather than the clock: not
-                // produced in the future, not expired, and not expiring before it was produced.
-                var fresh = produced <= now + ClockSkew && (next is not { } nextTime || (nextTime >= now - ClockSkew && nextTime >= produced));
+                // produced in the future, not expired, and not expiring before it was produced. A response without an
+                // expiry time must also be recent (OCSP_check_validity's maxsec).
+                var tooOld = next is null && produced < now - MaxAgeWithoutNextUpdate - ClockSkew;
+                var fresh = produced <= now + ClockSkew && !tooOld && (next is not { } nextTime || (nextTime >= now - ClockSkew && nextTime >= produced));
 
                 switch (status)
                 {
@@ -143,6 +151,8 @@ internal static unsafe class OcspClient
                             ? $"The response is invalid (it expires {RevocationText.DateTime(expiry)}, before it was produced)"
                             : next is { } expired && expired < now - ClockSkew
                             ? $"The response is out of date (it expired {RevocationText.DateTime(expired)})"
+                            : tooOld
+                            ? $"The response is out of date (it has no expiry time and was produced {RevocationText.DateTime(produced)}, more than {MaxAgeWithoutNextUpdate.TotalDays:0} days ago)"
                             : $"The response is not valid yet (produced {RevocationText.DateTime(produced)}); check this computer's clock";
                         return Fail(stale) with { ThisUpdate = produced, NextUpdate = next };
 
@@ -231,13 +241,13 @@ internal static unsafe class CrlEvaluator
     /// <param name="method">Whether this is the complete CRL or a delta CRL.</param>
     /// <param name="source">The URL the CRL was downloaded from.</param>
     /// <param name="now">The time the CRL's dates are checked against.</param>
-    /// <param name="baseCrlNumber">For a delta CRL (<see cref="RevocationMethod.DeltaCrl"/>): the number of the
-    /// complete CRL it is applied to, if that has one.</param>
+    /// <param name="baseCrl">For a delta CRL (<see cref="RevocationMethod.DeltaCrl"/>): the attempt with the complete
+    /// CRL it is applied to.</param>
     /// <returns>
     /// The attempt: Good or Revoked when the CRL is trustworthy and current, otherwise Unknown with the reason.
     /// </returns>
     internal static RevocationAttempt Evaluate(byte[] data, OsslCertificate certificate, OsslCertificate issuer,
-        RevocationMethod method, string source, DateTimeOffset now, BigInteger? baseCrlNumber = null)
+        RevocationMethod method, string source, DateTimeOffset now, RevocationAttempt? baseCrl = null)
     {
         RevocationAttempt Fail(string message) => new(method, source, RevocationStatus.Unknown, message);
 
@@ -288,7 +298,7 @@ internal static unsafe class CrlEvaluator
                     return Fail("Not a delta CRL (it has no Delta CRL Indicator)");
                 }
 
-                if (baseCrlNumber is not { } baseNumber)
+                if (baseCrl?.CrlNumber is not { } baseNumber)
                 {
                     return Fail("The CRL has no CRL number, so this delta CRL can't be matched to it");
                 }
@@ -318,13 +328,17 @@ internal static unsafe class CrlEvaluator
                 return Fail("The CRL's Issuing Distribution Point extension can't be read");
             }
 
-            // The certificate's own pointers to this CRL: CRL Distribution Points, plus Freshest CRL for a delta CRL.
+            // The pointers to this CRL: the certificate's CRL Distribution Points, plus for a delta CRL the Freshest CRL
+            // of the certificate and of the complete CRL.
             var scope = CrlScope.ParseIssuing(issuingPoint);
             var points = CrlScope.ParsePoints(certificate.ExtensionText(LibCrypto.NID_crl_distribution_points));
             if (method == RevocationMethod.DeltaCrl)
             {
-                points = [.. points, .. CrlScope.ParsePoints(certificate.ExtensionText(LibCrypto.NID_freshest_crl))];
+                points = [.. points, .. CrlScope.ParsePoints(certificate.ExtensionText(LibCrypto.NID_freshest_crl)), .. baseCrl?.FreshestCrl ?? []];
             }
+
+            // Where this CRL says its delta CRL is (RFC 5280 §5.2.6).
+            var freshest = CrlScope.ParsePoints(ExtensionText(crl, LibCrypto.NID_freshest_crl));
 
             var isCa = certificate.Info.BasicConstraints?.StartsWith("CA:TRUE", StringComparison.Ordinal) == true;
             if (CrlScope.OutOfScope(scope, points, isCa) is { } outOfScope)
@@ -345,6 +359,7 @@ internal static unsafe class CrlEvaluator
                     ThisUpdate = lastUpdate,
                     NextUpdate = nextUpdate,
                     CrlNumber = crlNumber,
+                    FreshestCrl = freshest,
                 };
             }
 
@@ -393,6 +408,7 @@ internal static unsafe class CrlEvaluator
                 ThisUpdate = lastUpdate,
                 NextUpdate = nextUpdate,
                 CrlNumber = crlNumber,
+                FreshestCrl = freshest,
             };
         }
         finally
@@ -412,7 +428,10 @@ internal static unsafe class CrlEvaluator
         if (data.AsSpan(0, Math.Min(data.Length, 4096)).IndexOf("-----BEGIN X509 CRL-----"u8) >= 0)
         {
             using var bio = MemoryBio.FromBytes(data);
-            return LibCrypto.PEM_read_bio_X509_CRL(bio, 0, 0, 0);
+
+            // An empty passphrase, so OpenSSL never prompts on a console when the PEM headers say it is encrypted.
+            byte passphrase = 0;
+            return LibCrypto.PEM_read_bio_X509_CRL(bio, 0, 0, &passphrase);
         }
 
         fixed (byte* p = data)

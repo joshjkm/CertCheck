@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 using CertCheck.Core.Analysis;
 using CertCheck.Core.Dns;
 
@@ -33,7 +34,7 @@ public sealed record SpfTerm(string Raw, char Qualifier, string Name, string? Ar
 /// to count DNS lookups (the limit is 10, of which 2 may find nothing), and rates the final <c>all</c>.
 /// </summary>
 /// <param name="resolver">Resolves the SPF records.</param>
-public sealed class SpfAnalyzer(IDnsResolver resolver)
+public sealed partial class SpfAnalyzer(IDnsResolver resolver)
 {
     /// <summary>The most terms needing DNS lookups an SPF evaluation may use (RFC 7208 §4.6.4).</summary>
     public const int LookupLimit = 10;
@@ -46,14 +47,13 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
 
     private static readonly HashSet<string> KnownMechanisms = ["all", "include", "a", "mx", "ptr", "ip4", "ip6", "exists"];
 
-    /// <summary>Returns whether a TXT string is an SPF record: <c>v=spf1</c> followed by a space or nothing.</summary>
+    /// <summary>
+    /// Returns whether a TXT string is an SPF record: it begins with <c>v=spf1</c>, followed by a space or nothing.
+    /// </summary>
     /// <param name="text">The TXT string.</param>
     /// <returns>True for an SPF record.</returns>
-    public static bool IsSpfRecord(string text)
-    {
-        var trimmed = text.TrimStart();
-        return trimmed.StartsWith("v=spf1", StringComparison.OrdinalIgnoreCase) && (trimmed.Length == 6 || trimmed[6] == ' ');
-    }
+    public static bool IsSpfRecord(string text) =>
+        text.StartsWith("v=spf1", StringComparison.OrdinalIgnoreCase) && (text.Length == 6 || text[6] == ' ');
 
     /// <summary>Parses the terms of a record (after <c>v=spf1</c>), collecting syntax errors.</summary>
     /// <param name="record">The SPF record.</param>
@@ -95,7 +95,7 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
             var rest = end < 0 ? string.Empty : body[end..];
             string? argument = rest.StartsWith(':') ? rest[1..] : null;
             string? cidr = null;
-            if (argument is not null && mechanism is "a" or "mx" or "ip4" or "ip6" && argument.IndexOf('/') is var slash and >= 0)
+            if (argument is not null && mechanism is "a" or "mx" or "ip4" or "ip6" && argument.IndexOf('/', argument.LastIndexOf('}') + 1) is var slash and >= 0)
             {
                 cidr = argument[slash..];
                 argument = argument[..slash];
@@ -116,6 +116,7 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
                 "all" when rest.Length > 0 => $"'{raw}': 'all' takes no argument.",
                 "include" or "exists" when string.IsNullOrEmpty(argument) => $"'{raw}' needs a domain, e.g. {mechanism}:_spf.example.com.",
                 "include" or "exists" or "a" or "mx" or "ptr" when argument is not null && !ValidDomainSpec(argument) => $"'{raw}' does not name a valid domain.",
+                "ptr" when cidr is not null => $"'{raw}': 'ptr' takes no prefix length.",
                 "ip4" when argument is null || !IsAddress(argument, AddressFamily.InterNetwork) => $"'{raw}' is not a valid IPv4 address or range.",
                 "ip6" when argument is null || !IsAddress(argument, AddressFamily.InterNetworkV6) => $"'{raw}' is not a valid IPv6 address or range.",
                 _ when cidr is not null && !ValidCidr(cidr, mechanism) => $"'{raw}' has an invalid prefix length.",
@@ -162,12 +163,19 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
         };
     }
 
-    /// <summary>Returns whether text is a valid domain for a mechanism or modifier (macros are accepted).</summary>
+    /// <summary>
+    /// Matches text whose every <c>%</c> starts a valid macro (RFC 7208 §7.1); the letters c, r and t are only allowed in
+    /// the text <c>exp=</c> points to.
+    /// </summary>
+    [GeneratedRegex(@"^(?:[!-$&-~]|%[%_-]|%\{[slodiphv](?:0*[1-9][0-9]*)?r?[.+,/_=-]*\})+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex MacroString();
+
+    /// <summary>Returns whether text is a valid domain for a mechanism or modifier (valid macros are accepted).</summary>
     private static bool ValidDomainSpec(string text)
     {
         if (text.Contains('%'))
         {
-            return true; // Macro; expanded by the receiver.
+            return MacroString().IsMatch(text); // Expanded by the receiver.
         }
 
         try
@@ -205,6 +213,21 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
         var records = response.TxtStrings().Where(IsSpfRecord).ToList();
         if (records.Count == 0)
         {
+            var indented = response.TxtStrings().Where(t => IsSpfRecord(t.TrimStart())).ToList();
+            if (indented.Count > 0)
+            {
+                return section with
+                {
+                    Summary = "Invalid",
+                    Records = indented,
+                    Findings =
+                    [
+                        new Finding(Severity.Error, FindingCode.SpfSyntaxError, "SPF record starts with a space",
+                            "Receivers only use a TXT record that begins with \"v=spf1\" (RFC 7208 §4.5), so this one is ignored, as if the domain had no SPF record. Remove the space."),
+                    ],
+                };
+            }
+
             return section with
             {
                 Summary = "Not found",
@@ -235,7 +258,7 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
 
         var state = new EvaluationState();
         var root = records[0];
-        var (allQualifier, open) = await EvaluateAsync(domain, root, "", 0, state, cancellationToken).ConfigureAwait(false);
+        var (allQualifier, open, redirectUnknown) = await EvaluateAsync(domain, root, "", 0, state, cancellationToken).ConfigureAwait(false);
         var findings = state.Findings;
 
         if (state.Lookups > LookupLimit)
@@ -277,6 +300,9 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
                 break;
             case '-':
                 break;
+            case null when redirectUnknown:
+                // The redirect= target decides, and adding "all" would switch it off. Why it isn't known is reported already.
+                break;
             default:
                 findings.Add(new Finding(Severity.Warning, FindingCode.SpfNoAll, "No \"all\" at the end",
                     "Without -all or ~all, mail from servers that aren't listed gets a neutral result. Add -all (or ~all) as the last term."));
@@ -289,7 +315,7 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
                 $"Uses {state.Lookups} of the {LookupLimit} DNS lookups SPF allows{(allQualifier == '-' ? ", and ends with -all (hard fail)" : string.Empty)}."));
         }
 
-        var summary = (allQualifier is null ? "no all" : allQualifier + "all") + $" · {state.Lookups}/{LookupLimit} lookups";
+        var summary = (allQualifier is null ? (redirectUnknown ? "redirect" : "no all") : allQualifier + "all") + $" · {state.Lookups}/{LookupLimit} lookups";
         return section with
         {
             Summary = summary,
@@ -305,6 +331,7 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
                     '~' => "Soft fail (~all)",
                     '?' => "Neutral (?all)",
                     '+' => "Pass (+all)",
+                    null when redirectUnknown => "Unknown (set by redirect=, which couldn't be followed)",
                     _ => "Neutral (no all)",
                 }),
             ],
@@ -336,7 +363,8 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
     /// <summary>What a record gives servers that it doesn't mean to list.</summary>
     /// <param name="All">The effective <c>all</c> qualifier, or null when there is none.</param>
     /// <param name="Open">The first term before <c>all</c> that gives everyone a pass, or null when none does.</param>
-    private readonly record struct Evaluation(char? All, OpenTerm? Open);
+    /// <param name="RedirectUnknown">True when a <c>redirect=</c> that couldn't be followed decides instead of <c>all</c>.</param>
+    private readonly record struct Evaluation(char? All, OpenTerm? Open, bool RedirectUnknown = false);
 
     /// <summary>A term that gives everyone a pass.</summary>
     /// <param name="Term">The term as written.</param>
@@ -439,8 +467,9 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
 
             if (redirect?.Argument is { } target)
             {
-                var redirected = await FollowAsync(domain, target, "redirect=", depth, state, cancellationToken).ConfigureAwait(false);
-                return redirected with { Open = open ?? redirected.Open };
+                return await FollowAsync(domain, target, "redirect=", depth, state, cancellationToken).ConfigureAwait(false) is { } redirected
+                    ? redirected with { Open = open ?? redirected.Open }
+                    : new Evaluation(null, open, RedirectUnknown: true);
             }
 
             return new Evaluation(null, open);
@@ -499,14 +528,14 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
     /// Follows an <c>include:</c> or <c>redirect=</c> to the target's SPF record and evaluates it, unless it is a
     /// macro, a loop, too deep or beyond twice the lookup limit.
     /// </summary>
-    /// <returns>The target's result, which is empty when it was not followed.</returns>
-    private async Task<Evaluation> FollowAsync(string parent, string target, string via, int depth, EvaluationState state, CancellationToken cancellationToken)
+    /// <returns>The target's result, or null when it was not followed.</returns>
+    private async Task<Evaluation?> FollowAsync(string parent, string target, string via, int depth, EvaluationState state, CancellationToken cancellationToken)
     {
         var indent = new string(' ', (depth + 1) * 2);
         if (target.Contains('%'))
         {
             state.Tree.Add($"{indent}{via}{target}  (macro, not followed)");
-            return default;
+            return null;
         }
 
         string name;
@@ -516,7 +545,7 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
         }
         catch (DnsInputException)
         {
-            return default; // Already reported as a syntax error.
+            return null; // Already reported as a syntax error.
         }
 
         if (state.Visited.Contains(name) || depth + 1 > MaxDepth || state.Lookups > LookupLimit * 2)
@@ -528,7 +557,7 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
                     $"{parent} includes {name}, which was already included. Receivers stop with permerror."));
             }
 
-            return default;
+            return null;
         }
 
         var response = await resolver.QueryAsync(name, DnsRecordType.TXT, cancellationToken).ConfigureAwait(false);
@@ -537,7 +566,7 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
             state.Tree.Add($"{indent}{via}{name}  (lookup failed: {response.Describe()})");
             state.Findings.Add(new Finding(Severity.Warning, FindingCode.EmailLookupFailed, $"Could not look up {via}{name}",
                 $"{response.Describe()}. Receivers that see the same will treat SPF as a temporary error."));
-            return default;
+            return null;
         }
 
         var records = response.TxtStrings().Where(IsSpfRecord).ToList();
@@ -552,7 +581,7 @@ public sealed class SpfAnalyzer(IDnsResolver resolver)
                 records.Count == 0 ? $"{via}{name} has no SPF record" : $"{via}{name} has {records.Count} SPF records",
                 $"{parent} refers to {name}, but {problem}. " +
                 "Receivers stop with permerror and SPF fails. Check the provider's documentation for the correct include, or remove it."));
-            return default;
+            return null;
         }
 
         return await EvaluateAsync(name, records[0], via, depth + 1, state, cancellationToken).ConfigureAwait(false);

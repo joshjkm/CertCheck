@@ -101,8 +101,8 @@ public sealed partial class PublicRootList : DataFileList, IDisposable
         Parse(File.ReadAllBytes(path), path, minimumRoots);
 
     /// <summary>
-    /// Parses a curl CA bundle. Certificates that can't be parsed, and any that aren't roots (self-signed, with the
-    /// signature checked by OpenSSL, as the chain analysis requires of a root), are skipped.
+    /// Parses a curl CA bundle. Certificates that can't be parsed, and any that aren't roots (self-signed, as the chain
+    /// analysis requires of a root: see <see cref="CertificateInfo.IsSelfSigned"/>), are skipped.
     /// </summary>
     /// <param name="content">The bundle, as PEM text.</param>
     /// <param name="location">The file the bundle was read from, or null.</param>

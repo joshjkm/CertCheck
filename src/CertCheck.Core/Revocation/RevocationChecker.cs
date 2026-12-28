@@ -190,17 +190,22 @@ public sealed class RevocationChecker(IRevocationTransport? transport)
     }
 
     /// <summary>
-    /// Consults the delta CRL (Freshest CRL) after a complete CRL's answer that it can change: not revoked, or on hold.
+    /// Consults the delta CRL after a complete CRL's answer that it can change: not revoked, or on hold. Its addresses are
+    /// in the Freshest CRL extension of the certificate, of the complete CRL (as Active Directory Certificate Services
+    /// publishes them), or of both.
     /// </summary>
     private static async Task<RevocationStatus> ApplyDeltaCrlAsync(IRevocationTransport network, RevocationAttempt baseCrl, OsslCertificate certificate,
         OsslCertificate issuer, List<RevocationAttempt> attempts, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        foreach (var url in certificate.Info.DeltaCrlUrls)
+        var published = baseCrl.FreshestCrl.SelectMany(p => p.Names)
+            .Where(n => n.StartsWith("URI:", StringComparison.Ordinal))
+            .Select(n => n["URI:".Length..]);
+        foreach (var url in certificate.Info.DeltaCrlUrls.Concat(published).Distinct(StringComparer.Ordinal))
         {
             var delta = await TryAsync(RevocationMethod.DeltaCrl, url, async uri =>
             {
                 var data = await network.GetCrlAsync(uri, cancellationToken).ConfigureAwait(false);
-                return CrlEvaluator.Evaluate(data, certificate, issuer, RevocationMethod.DeltaCrl, url, now, baseCrl.CrlNumber);
+                return CrlEvaluator.Evaluate(data, certificate, issuer, RevocationMethod.DeltaCrl, url, now, baseCrl);
             }, cancellationToken).ConfigureAwait(false);
             attempts.Add(delta);
             if (!delta.IsDefinitive)

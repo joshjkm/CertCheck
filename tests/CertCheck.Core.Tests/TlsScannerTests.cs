@@ -243,6 +243,58 @@ public class TlsScannerTests
         Assert.Equal(TlsFailureKind.HandshakeFailed, ex.Kind);
     }
 
+    /// <summary>
+    /// Verifies that when the legacy retry can't connect, the first connection's handshake error is reported, not that the
+    /// connection failed: the port is open.
+    /// </summary>
+    [Fact]
+    public async Task LegacyRetry_ThatCannotConnect_KeepsTheHandshakeError()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var target = $"127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        ServerThread.Start("One handshake_failure alert", () =>
+        {
+            using var client = listener.AcceptTcpClient();
+            listener.Stop();
+            var stream = client.GetStream();
+            _ = stream.Read(new byte[8192]);
+            stream.Write([0x15, 3, 3, 0, 2, 2, 40]);
+            client.Client.Shutdown(SocketShutdown.Send);
+
+            // Wait for the client to close: closing first with data unread would reset the connection.
+            _ = stream.Read(new byte[8192]);
+        });
+
+        var ex = await Assert.ThrowsAsync<TlsScanException>(() => ScanAsync(target));
+
+        Assert.Equal(TlsFailureKind.HandshakeFailed, ex.Kind);
+        Assert.Contains("handshake failure", ex.Message);
+    }
+
+    /// <summary>
+    /// Verifies that an address whose socket can't be created, e.g. IPv6 where the system has none, counts as one that
+    /// can't be connected to: the next address is tried, and without one the scan fails as such.
+    /// </summary>
+    [Fact]
+    public void Connect_AddressFamilyNotSupported_TriesTheNextAddress()
+    {
+        static Socket NoIpv6(AddressFamily family) => family == AddressFamily.InterNetworkV6
+            ? throw new SocketException((int)SocketError.AddressFamilyNotSupported)
+            : new Socket(family, SocketType.Stream, ProtocolType.Tcp);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var timeout = TimeSpan.FromSeconds(10);
+        var ct = TestContext.Current.CancellationToken;
+
+        using var socket = TlsScanner.Connect([IPAddress.IPv6Loopback, IPAddress.Loopback], port, timeout, ct, out var connectedTo, createSocket: NoIpv6);
+        var ex = Assert.Throws<TlsScanException>(() => TlsScanner.Connect([IPAddress.IPv6Loopback], port, timeout, ct, out _, createSocket: NoIpv6));
+
+        Assert.Equal(IPAddress.Loopback, connectedTo);
+        Assert.Equal(TlsFailureKind.ConnectFailed, ex.Kind);
+    }
+
     /// <summary>Verifies that an invalid target fails with the other kind.</summary>
     [Fact]
     public async Task ScanAsync_InvalidTarget_KindIsOther()

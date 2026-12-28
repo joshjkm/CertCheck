@@ -403,6 +403,23 @@ public sealed class RedirectCheckerTests : IDisposable
         Assert.Equal("body", Encoding.ASCII.GetString(result.Body!));
     }
 
+    /// <summary>
+    /// Verifies that interim responses are skipped up to a limit, so a server can't send them for ever.
+    /// </summary>
+    [Fact]
+    public async Task Probe_InterimResponses_AreLimited()
+    {
+        static string Interim(int count) =>
+            string.Concat(Enumerable.Repeat($"HTTP/1.1 103 Early Hints\r\nX-Hint: {new string('x', 5_000)}\r\n\r\n", count)) + "HTTP/1.1 200 OK\r\n\r\nbody";
+
+        var result = await ProbeRaw(Interim(20));
+        var error = await Assert.ThrowsAsync<HttpProbeException>(() => ProbeRaw(Interim(21)));
+
+        Assert.Equal((200, "body"), (result.StatusCode, Encoding.ASCII.GetString(result.Body!)));
+        Assert.Contains("more than 20 interim (1xx) responses", error.Message);
+        Assert.Equal(IPAddress.Loopback, error.RemoteAddress);
+    }
+
     /// <summary>Verifies that the body starts right after the first blank line, even if it has blank lines itself.</summary>
     [Fact]
     public async Task Probe_BlankLinesInTheBody_StayInTheBody()

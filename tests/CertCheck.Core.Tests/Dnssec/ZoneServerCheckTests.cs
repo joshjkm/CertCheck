@@ -430,4 +430,39 @@ public sealed class ZoneServerCheckTests
         Assert.Equal(FindingCode.DnssecOutboundBlocked, report.Findings[0].Code);
         Assert.Empty(report.Servers);
     }
+
+    /// <summary>
+    /// Verifies that a zone whose servers are all down or all refuse is reported server by server, not as a network that
+    /// blocks DNS: the root and the top-level domain did answer.
+    /// </summary>
+    [Theory]
+    [InlineData(true, FindingCode.DnssecServerUnreachable)]
+    [InlineData(false, FindingCode.DnssecLameServer)]
+    public async Task Checker_NoServerOfTheZoneWorks_ReportsTheServers(bool silent, FindingCode expected)
+    {
+        var network = Network();
+        using var servers = new TestAuthoritativeServers(network);
+        network.SignAll();
+        network.Failures[DnsName.Parse("www.example.test")] = 2;
+        foreach (var name in new[] { "ns1.example.test", "ns2.example.test" })
+        {
+            servers.Server(name).Silent = silent;
+            servers.Server(name).Handler = q => new DnsMessage
+            {
+                Id = q.Id, IsResponse = true, Rcode = 5, QuestionName = q.QuestionName, QuestionType = q.QuestionType, HasEdns = true,
+            };
+        }
+
+        var checker = new DnssecChecker((_, _) => Task.FromResult<IDnssecSource>(network), _ => servers.Source(TimeSpan.FromMilliseconds(300)), network.Anchors,
+            serverEndpoint: servers.Endpoint);
+
+        var result = await checker.CheckAsync(new DnssecRequest { Name = "www.example.test", CheckServers = true, Now = Now, Timeout = TimeSpan.FromMilliseconds(300) }, Ct);
+
+        Assert.Equal(DnssecStatus.Indeterminate, result.Status);
+        Assert.DoesNotContain(result.Findings, f => f.Code == FindingCode.DnssecOutboundBlocked);
+        Assert.Equal(Zone, result.Servers!.Zone);
+        Assert.Equal(2, result.Servers.Servers.Count);
+        Assert.All(result.Servers.Servers, s => Assert.Equal(expected, Assert.Single(s.Findings).Code));
+        Assert.Contains(result.Findings, f => f.Title == "None of example.test's name servers answers for it");
+    }
 }

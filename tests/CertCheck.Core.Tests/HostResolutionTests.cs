@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using CertCheck.Core.Dns;
 using CertCheck.Core.Revocation;
@@ -224,6 +225,54 @@ public sealed class HostResolutionTests : IDisposable
     [Fact]
     public void SystemSearchSuffixes_AreCleanDomainNames() =>
         Assert.All(HostResolution.SystemSearchSuffixes(), s => Assert.Equal(DnsNames.Normalize(s), s));
+
+    /// <summary>
+    /// Verifies that every name of a resolv.conf search list is used, in order, and that the last of several search and
+    /// domain lines wins.
+    /// </summary>
+    [Theory]
+    [InlineData("nameserver 192.0.2.1\nsearch Corp.example.test eu.example.test.\texample.test\n", "corp.example.test,eu.example.test,example.test")]
+    [InlineData("search a.test b.test\r\nsearch c.test d.test\r\n", "c.test,d.test")]
+    [InlineData("search a.test b.test\ndomain c.test\n", "c.test")]
+    [InlineData("domain c.test\nsearch a.test b.test", "a.test,b.test")]
+    [InlineData("# search a.test\n;domain b.test\nsearch\noptions ndots:1\n", "")]
+    public void SystemSearchSuffixes_ReadsTheWholeSearchList(string resolvConf, string expected)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, resolvConf);
+
+            // The computer's own DNS domain comes last, when it has one.
+            var own = HostResolution.SystemSearchSuffixes(Path.Combine(path, "missing"));
+            var suffixes = expected.Split(',', StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(suffixes.Union(own), HostResolution.SystemSearchSuffixes(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that an address whose family this computer has no sockets for is skipped like one that doesn't answer,
+    /// and named in the error when no address is left.
+    /// </summary>
+    [Fact]
+    public async Task Connect_AddressFamilyNotSupported_TriesTheNextAddress()
+    {
+        static Socket WithoutIpv6(AddressFamily family) => family == AddressFamily.InterNetworkV6
+            ? throw new SocketException((int)SocketError.AddressFamilyNotSupported)
+            : new Socket(family, SocketType.Stream, ProtocolType.Tcp);
+        var timeout = TimeSpan.FromSeconds(5);
+
+        using var socket = await HostResolution.ConnectAsync([IPAddress.IPv6Loopback, IPAddress.Loopback], "www.example.test", _dns.Port, timeout, WithoutIpv6, Ct);
+        Assert.Equal(IPAddress.Loopback, ((IPEndPoint)socket.RemoteEndPoint!).Address);
+
+        var error = await Assert.ThrowsAsync<SocketException>(() =>
+            HostResolution.ConnectAsync([IPAddress.IPv6Loopback, IPAddress.IPv6Any], "www.example.test", _dns.Port, timeout, WithoutIpv6, Ct));
+        Assert.StartsWith("Could not connect to www.example.test", error.Message);
+    }
 
     /// <summary>A clock whose timestamp moves only when advanced.</summary>
     private sealed class ManualTime : TimeProvider

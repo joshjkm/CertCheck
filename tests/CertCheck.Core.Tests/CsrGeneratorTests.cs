@@ -145,6 +145,40 @@ public sealed class CsrGeneratorTests : IDisposable
         Assert.Throws<ArgumentException>(() => CsrGenerator.Generate(new CsrRequest { CommonName = "" }));
 
     /// <summary>
+    /// Verifies that an internationalized common name is written in its punycode form, the same as in the SANs, and that
+    /// other names are kept as entered.
+    /// </summary>
+    [Theory]
+    [InlineData("münchen.de", true, "xn--mnchen-3ya.de")]
+    [InlineData("*.münchen.de", true, "*.xn--mnchen-3ya.de")]
+    [InlineData("münchen.de", false, "xn--mnchen-3ya.de")]
+    [InlineData("WWW.Example.com", true, "WWW.Example.com")]
+    [InlineData("Müller", false, "Müller")]
+    [InlineData("Müller GmbH", false, "Müller GmbH")]
+    public void CommonName_IsWrittenAsCertificatesCarryIt(string commonName, bool inSans, string expected)
+    {
+        var request = new CsrRequest { CommonName = commonName, IncludeCommonNameInSans = inSans, KeyAlgorithm = KeyAlgorithm.EcdsaP256 };
+
+        var generated = CsrGenerator.Generate(request);
+
+        Assert.Contains(new KeyValuePair<string, string>("CN", expected), generated.Info.SubjectParts);
+        Assert.Contains($"CN           = {expected}\n", CsrGenerator.BuildOpenSslConfig(generated, "idn").ReplaceLineEndings("\n"));
+        if (inSans)
+        {
+            Assert.Equal(["DNS:" + expected.ToLowerInvariant()], generated.Info.SubjectAlternativeNames);
+        }
+    }
+
+    /// <summary>Verifies that the length limit applies to the punycode form of the common name.</summary>
+    [Fact]
+    public void Validate_LimitsTheEncodedCommonName()
+    {
+        var name = $"{new string('ü', 30)}.{new string('ö', 30)}.de";
+
+        Assert.Contains(CsrGenerator.Validate(new CsrRequest { CommonName = name }), p => p.Contains("64 characters or fewer in the form certificates carry it (xn--"));
+    }
+
+    /// <summary>
     /// Verifies that the OpenSSL config file describes the same subject, SANs, key type and extended key usage.
     /// </summary>
     [Fact]

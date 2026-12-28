@@ -245,6 +245,8 @@ public sealed partial class GenerateViewModel : ViewModelBase
 
         var request = BuildRequest();
         var folder = OutputFolder.Trim();
+        var time = DateTime.Now;
+        var written = new WrittenFiles(folder, time);
         IsGenerating = true;
         ErrorMessage = null;
         try
@@ -252,7 +254,7 @@ public sealed partial class GenerateViewModel : ViewModelBase
             var (generated, saved) = await Task.Run(() =>
             {
                 var result = CsrGenerator.Generate(request);
-                return (result, CsrGenerator.Save(result, folder));
+                return (result, CsrGenerator.Save(result, folder, time));
             });
 
             Files.Clear();
@@ -283,7 +285,7 @@ public sealed partial class GenerateViewModel : ViewModelBase
         }
         catch (Exception ex)
         {
-            ErrorMessage = $"Generation failed: {ex.Message}";
+            ErrorMessage = $"Generation failed: {ex.Message}{written.Describe()}";
         }
         finally
         {
@@ -310,7 +312,8 @@ public sealed partial class GenerateViewModel : ViewModelBase
     [RelayCommand]
     private async Task BrowseFolderAsync()
     {
-        var folder = await _platform.PickFolderAsync("Choose where to save keys and CSRs", OutputFolder);
+        var (folder, problem) = await _platform.TryPickFolderAsync("Choose where to save keys and CSRs", OutputFolder);
+        ErrorMessage = problem;
         if (!string.IsNullOrEmpty(folder))
         {
             OutputFolder = folder;
@@ -333,8 +336,8 @@ public sealed partial class GenerateViewModel : ViewModelBase
     {
         if (!string.IsNullOrEmpty(CsrPem))
         {
-            await _platform.CopyTextAsync(CsrPem);
-            Status = "CSR copied to the clipboard.";
+            Status = await _platform.TryCopyTextAsync(CsrPem,
+                "CSR copied to the clipboard.");
         }
     }
 
@@ -354,6 +357,7 @@ public sealed partial class GenerateViewModel : ViewModelBase
         CsrDetails.Clear();
         _attempted = false;
         Status = null;
+        ErrorMessage = null;
         Revalidate();
     }
 }

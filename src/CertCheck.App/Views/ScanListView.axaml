@@ -13,7 +13,7 @@
     <Border Grid.Row="1" Classes="card" Margin="0,0,8,14">
       <StackPanel Spacing="12">
         <Grid ColumnDefinitions="*,Auto">
-          <TextBox Name="ListTextBox" Classes="pem" Height="124" Text="{Binding ListText}"
+          <TextBox Name="ListTextBox" Classes="pem" Height="124" Text="{Binding ListText}" AutomationProperties.Name="Hosts to scan, one per line"
                    PlaceholderText="www.example.com&#x0A;host:8443&#x0A;# comment: one host[:port] per line" />
           <StackPanel Grid.Column="1" Margin="10,0,0,0" Spacing="8" VerticalAlignment="Top">
             <Panel>

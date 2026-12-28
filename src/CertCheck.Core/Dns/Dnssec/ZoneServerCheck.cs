@@ -120,6 +120,13 @@ public sealed class ZoneServerCheck(DnsWireClient client, Func<IPAddress, IPEndP
         var targets = new List<(DnsName Name, IPAddress Address)>();
         foreach (var name in names)
         {
+            if (nsResponse.Rcode != 0 && source.GlueOf(name) is { Count: > 0 } glue)
+            {
+                // The zone's servers fail, so asking them for their own addresses would too: use the parent's.
+                targets.AddRange(glue.Select(a => (name, a)));
+                continue;
+            }
+
             foreach (var type in new[] { RrType.A, RrType.AAAA })
             {
                 var response = await source.QueryAsync(name, type, cancellationToken).ConfigureAwait(false);

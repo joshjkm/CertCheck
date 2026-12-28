@@ -9,11 +9,25 @@ namespace CertCheck.App.ViewModels;
 /// The "DNS server" box on a page: empty means the system resolver; the drop-down lists the recently used servers,
 /// which all DNS pages share.
 /// </summary>
-/// <param name="history">The recently used servers, shared by every DNS page.</param>
-public sealed partial class DnsServerChoice(DnsServerHistory history) : ObservableObject
+public sealed partial class DnsServerChoice : ObservableObject
 {
+    /// <summary>The text in the box when an update of the list started.</summary>
+    private string? _textBeforeUpdate;
+
+    /// <summary>Initializes a new instance of the <see cref="DnsServerChoice"/> class.</summary>
+    /// <param name="history">The recently used servers, shared by every DNS page.</param>
+    public DnsServerChoice(DnsServerHistory history)
+    {
+        History = history;
+
+        // The drop-down empties the box when the server in it moves in the list, which would silently switch the next
+        // query to the system resolver.
+        history.Updating += () => _textBeforeUpdate = Text;
+        history.Updated += () => Text = _textBeforeUpdate;
+    }
+
     /// <summary>Gets the recently used servers, shared by every DNS page.</summary>
-    public DnsServerHistory History { get; } = history;
+    public DnsServerHistory History { get; }
 
     /// <summary>Gets the servers the drop-down lists, most recent first.</summary>
     public ObservableCollection<string> Recent => History.Servers;

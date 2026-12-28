@@ -15,6 +15,7 @@ public sealed partial class ChainAnalyzer
         /// <summary>Mozilla's root list, read once: an update can replace it while the analysis runs.</summary>
         private readonly PublicRootList? _publicRoots = analyzer.TrustStore.PublicRoots;
         private readonly List<Finding> _findings = [];
+        private readonly IssuerSearch _search = new(cancellationToken);
 
         /// <summary>The supplied certificates, without duplicates.</summary>
         private readonly List<Supplied> _unique = [];
@@ -50,6 +51,8 @@ public sealed partial class ChainAnalyzer
         private bool _rootDistrusted;
         /// <summary>Whether a certificate below the root is explicitly distrusted, so the chain isn't trusted.</summary>
         private bool _certificateDistrusted;
+        /// <summary>Whether this computer trusts the root, but not for the TLS server certificate the chain is for.</summary>
+        private bool _rootNotForServers;
 
         private ITrustStore TrustStore => analyzer.TrustStore;
 
@@ -105,7 +108,7 @@ public sealed partial class ChainAnalyzer
                 KeyMatch = _keyMatch,
                 Findings = _findings,
                 IsComplete = _complete,
-                IsTrusted = _trusted && !_certificateDistrusted,
+                IsTrusted = _trusted && !_certificateDistrusted && !_rootNotForServers,
                 IsOutOfOrder = _outOfOrder,
                 OpenSslVerifyResult = verifyText,
                 OpenSslVerified = verified,
@@ -162,9 +165,9 @@ public sealed partial class ChainAnalyzer
                 // The key picks the end-entity (e.g. the renewed certificate rather than the old one), but not a CA
                 // certificate that issued another supplied certificate: such a key is reported as a CA's rather than taken
                 // as the server's.
-                _leaf = _keyMatchedCertificate is not null && !IssuesAnother(_keyMatchedCertificate, _unique)
+                _leaf = _keyMatchedCertificate is not null && !IssuesAnother(_keyMatchedCertificate, _unique, _search)
                     ? _keyMatchedCertificate
-                    : GuessEndEntity(_unique);
+                    : GuessEndEntity(_unique, _search);
             }
         }
 
@@ -221,7 +224,8 @@ public sealed partial class ChainAnalyzer
             if (validCandidates.Count > 0)
             {
                 (next, nextCheck) = trustedIssuer is null && validCandidates.Count > 1
-                    ? analyzer.ChooseIssuer(validCandidates, _unique, _used, _publicRoots, _path.Skip(1).Count(p => !p.Certificate.Info.IsSelfIssued), _cancellationToken)
+                    ? analyzer.ChooseIssuer(validCandidates, _unique, _used, _publicRoots, _path.Skip(1).Count(p => !p.Certificate.Info.IsSelfIssued),
+                        _now, _search, _cancellationToken)
                     : validCandidates[0];
             }
 
@@ -289,7 +293,7 @@ public sealed partial class ChainAnalyzer
             var wrongCandidates = new List<OsslCertificate>();
             foreach (var candidate in nameCandidates)
             {
-                var check = _current.CheckIssuedBy(candidate);
+                var check = _search.Check(_current, candidate);
                 if (check.SignatureValid)
                 {
                     validCandidates.Add((candidate, check));
@@ -352,7 +356,7 @@ public sealed partial class ChainAnalyzer
             // Cross-signed copies of the chain's CAs and the certificates above them (e.g. a new root cross-signed by
             // an older one). Trusted-first stops at the root this computer trusts; clients without it use the copy.
             _crossSigned = analyzer.FindCrossSignedPaths(_path, _complete, _unique, [.. chainFingerprints, .. _wrongFingerprints.OfType<string>()], _publicRoots,
-                _now, _cancellationToken);
+                _now, _search, _cancellationToken);
             _includedCrossSigned = _crossSigned.FirstOrDefault(p => p.IsIncluded);
             _crossSignedFingerprints = _crossSigned.SelectMany(p => p.Members).Select(m => m.Certificate.Sha256Fingerprint).ToHashSet(StringComparer.Ordinal);
         }
@@ -454,7 +458,7 @@ public sealed partial class ChainAnalyzer
             // Another version of a CA that a client could take instead (e.g. re-issued by the same CA), but whose own
             // path length limit the chain exceeds. Clients that try other paths skip it; OpenSSL-based clients take the
             // first matching certificate they are sent and reject the chain.
-            if (AlternateExceedsLimit(extra.Certificate, clientChains) is { } overLimit)
+            if (AlternateExceedsLimit(extra.Certificate, clientChains, _search) is { } overLimit)
             {
                 _findings.Add(new Finding(Severity.Warning, FindingCode.PathLengthExceeded,
                     $"Alternate CA certificate exceeds a path length limit: {info.DisplayName}",
@@ -506,6 +510,7 @@ public sealed partial class ChainAnalyzer
                 ? _publicRoots?.ContainsEquivalent(Last.Certificate)
                 : null;
             _rootDistrusted = _complete && !_trusted && TrustStore.IsDistrusted(Last.Certificate);
+            _rootNotForServers = _trusted && _path.Count > 1 && _leaf.Info.AllowsServerAuthentication && !TrustStore.AllowsServerAuthentication(Last.Certificate);
             ReportDistrusted();
             if (_path.Count == 1 && _leaf.Info.IsSelfSigned)
             {
@@ -588,7 +593,13 @@ public sealed partial class ChainAnalyzer
             var rootFingerprint = Last.Certificate.Sha256Fingerprint;
             if (_trusted)
             {
-                if (!_certificateDistrusted)
+                if (_rootNotForServers)
+                {
+                    _findings.Add(new Finding(Severity.Error, FindingCode.RootNotTrusted, $"Root not trusted for TLS servers on this computer: {rootName}",
+                        $"'{rootName}' is in the {TrustStore.Description}, but only for other purposes (e.g. code signing), so this computer rejects " +
+                        "the chain for a TLS server. Use a certificate from a CA that is trusted for TLS servers.", rootFingerprint));
+                }
+                else if (!_certificateDistrusted)
                 {
                     _findings.Add(new Finding(Severity.Ok, FindingCode.RootTrusted, $"Chains to trusted root: {rootName}",
                         $"The root CA is in the {TrustStore.Description}." +
@@ -711,7 +722,7 @@ public sealed partial class ChainAnalyzer
                 var entry = _path[i];
                 var role = i == 0 ? ChainRole.EndEntity : entry.Certificate.Info.IsSelfSigned ? ChainRole.Root : ChainRole.Intermediate;
                 var list = _elementFindings.TryGetValue(entry.Certificate.Sha256Fingerprint, out var existing) ? existing : [];
-                CheckCertificate(entry.Certificate, role, i, _path.Count, _now, _options.ExpiringSoonDays, list);
+                CheckCertificate(entry.Certificate, role, i, _path.Count, _now, _options.ExpiringSoonDays, _leaf.Info.AllowsServerAuthentication, list);
                 _findings.AddRange(list);
                 elements.Add(new ChainElement
                 {

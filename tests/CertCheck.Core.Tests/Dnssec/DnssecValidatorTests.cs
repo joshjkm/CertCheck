@@ -1210,4 +1210,165 @@ public sealed class DnssecValidatorTests
         change(rdata);
         zone.ExtraDs.Add(new WireRecord(zone.Apex, RrType.DS, 1, 3600, rdata));
     }
+
+    /// <summary>Makes a network answer some queries without any record, not even the SOA of a negative answer.</summary>
+    private static void AnswerEmpty(TestDnssecNetwork network, Func<DnsMessage, bool> which) => network.Tamper = m => which(m)
+        ? new DnsMessage { IsResponse = true, QuestionName = m.QuestionName, QuestionType = m.QuestionType, HasEdns = true }
+        : m;
+
+    /// <summary>
+    /// Verifies that records and negative answers in an unsigned zone are insecure, not bogus, when the zone's servers
+    /// don't return its SOA: the parent's proof that there is no DS shows the zone cut.
+    /// </summary>
+    [Theory]
+    [InlineData(RrType.A, false)]
+    [InlineData(RrType.AAAA, false)]
+    [InlineData(RrType.A, true)]
+    [InlineData(RrType.AAAA, true)]
+    public async Task UnsignedZoneWithoutSoa_IsInsecure(int type, bool optOut)
+    {
+        var network = TestDnssecNetwork.Standard(optOut ? TestDenialKind.Nsec3 : TestDenialKind.Nsec);
+        network.Zone("example.test").OptOut = optOut;
+        network.Add(new TestSignedZone("sub.example.test")).Add("plain 300 IN A 192.0.2.9");
+        network.SignAll();
+        AnswerEmpty(network, m => m.QuestionName.IsAtOrBelow(DnsName.Parse("sub.example.test")) && m.QuestionType is RrType.SOA or RrType.AAAA);
+
+        var result = await Validate(network, "plain.sub.example.test", type);
+
+        Assert.True(result.Status == DnssecStatus.Insecure, $"{result.Status}: {result.Reason}");
+        Assert.Equal("sub.example.test", result.NameZone!.Zone.ToString());
+    }
+
+    /// <summary>
+    /// Verifies that stripped signatures in a signed zone stay bogus when the SOA is missing too: whether the parent
+    /// proves that the name isn't delegated, or leaves out the proof, or the name is in a signed zone further down.
+    /// </summary>
+    [Theory]
+    [InlineData("www.example.test", false)]
+    [InlineData("www.example.test", true)]
+    [InlineData("host.signed.example.test", false)]
+    public async Task StrippedSignaturesWithoutSoa_AreBogus(string name, bool withoutDsProof)
+    {
+        var network = TestDnssecNetwork.Standard();
+        network.Add(new TestSignedZone("signed.example.test", TestKey.Ecdsa(true), TestKey.Ecdsa(false))).Add("host 300 IN A 192.0.2.9");
+        network.SignAll();
+        var query = DnsName.Parse(name);
+        RemoveSignatures(network.Zones.Where(z => query.IsBelow(z.Apex)).MaxBy(z => z.Apex.LabelCount)!, name, RrType.A);
+        AnswerEmpty(network, m => m.QuestionName.IsAtOrBelow(query.Parent) && (m.QuestionType == RrType.SOA || (withoutDsProof && m.QuestionName == query && m.QuestionType == RrType.DS)));
+
+        var result = await Validate(network, name);
+
+        Assert.True(result.Status == DnssecStatus.Bogus, $"{result.Status}: {result.Reason}");
+    }
+
+    /// <summary>Validates like a system whose crypto policy disables SHA-1 signatures.</summary>
+    private static Task<DnssecResult> ValidateWithoutSha1(TestDnssecNetwork network, string name) =>
+        new DnssecValidator(network, network.Anchors)
+        {
+            Verifier = (algorithm, key, data, signature) =>
+                DnssecCrypto.IsSha1Algorithm(algorithm) ? VerifyResult.Unsupported : DnssecCrypto.Verify(algorithm, key, data, signature),
+        }.ValidateAsync(DnsName.Parse(name), RrType.A, Now, Ct);
+
+    /// <summary>Returns the standard network with other keys for example.test, which has a www A record.</summary>
+    private static TestDnssecNetwork WithKeys(params TestKey[] keys)
+    {
+        var network = TestDnssecNetwork.Standard();
+        network.Zones.Remove(network.Zone("example.test"));
+        network.Add(new TestSignedZone("example.test", keys)).Add("www 300 IN A 192.0.2.10");
+        return network;
+    }
+
+    /// <summary>
+    /// Verifies that an RSA/SHA-1 zone is indeterminate, not bogus, where OpenSSL can't verify SHA-1 signatures; expired
+    /// signatures are a failure there too.
+    /// </summary>
+    [Theory]
+    [InlineData(false, DnssecStatus.Indeterminate)]
+    [InlineData(true, DnssecStatus.Bogus)]
+    public async Task Sha1DisabledOnThisSystem_IsIndeterminate_UnlessExpired(bool expired, DnssecStatus expected)
+    {
+        var network = WithKeys(TestKey.Rsa(true, algorithm: 5), TestKey.Rsa(false, algorithm: 5));
+        if (expired)
+        {
+            network.Zone("example.test").Inception = Now.AddDays(-30);
+            network.Zone("example.test").Expiration = Now.AddDays(-1);
+        }
+
+        network.SignAll();
+
+        var result = await ValidateWithoutSha1(network, "www.example.test");
+
+        Assert.True(result.Status == expected, $"{result.Status}: {result.Reason}");
+        Assert.Contains(expired ? "expired" : "RSASHA1, which OpenSSL can't verify on this computer", result.Reason);
+    }
+
+    /// <summary>
+    /// Verifies that a zone with an RSA/SHA-1 and an ECDSA key set is judged by its ECDSA signatures where OpenSSL can't
+    /// verify SHA-1 signatures: secure without a warning about the others, or bogus when they fail.
+    /// </summary>
+    [Theory]
+    [InlineData(false, DnssecStatus.Secure)]
+    [InlineData(true, DnssecStatus.Bogus)]
+    public async Task Sha1DisabledOnThisSystem_OtherAlgorithmsDecide(bool corrupt, DnssecStatus expected)
+    {
+        var network = WithKeys(TestKey.Ecdsa(true), TestKey.Ecdsa(false), TestKey.Rsa(true, algorithm: 5), TestKey.Rsa(false, algorithm: 5)).SignAll();
+        if (corrupt)
+        {
+            Corrupt(network.Zone("example.test"), "www.example.test", RrType.A);
+        }
+
+        var result = await ValidateWithoutSha1(network, "www.example.test");
+
+        Assert.True(result.Status == expected, $"{result.Status}: {result.Reason}");
+        Assert.DoesNotContain(result.Findings, f => f.Code == FindingCode.DnssecAlgorithmNotSigning);
+    }
+
+    /// <summary>
+    /// Verifies that a CDNSKEY without a CDS is a pending rollover when no DS points to its key, and nothing to report
+    /// when one does.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CdnskeyWithoutCds_ForAnotherKey_IsAPendingRollover(bool otherKey)
+    {
+        var network = TestDnssecNetwork.Standard();
+        var zone = network.Zone("example.test");
+        var key = otherKey ? TestKey.Ecdsa(true) : zone.Keys.Single(k => k.IsKsk);
+        zone.Data.Add(new WireRecord(zone.Apex, RrType.CDNSKEY, 1, 300, key.Rdata));
+        network.SignAll();
+
+        var result = await Validate(network, "www.example.test");
+
+        Assert.Equal(DnssecStatus.Secure, result.Status);
+        if (otherKey)
+        {
+            Assert.Contains($"key {key.KeyTag} (CDNSKEY)", Single(result, FindingCode.DnssecCdsPending).Detail);
+        }
+        else
+        {
+            Assert.DoesNotContain(result.Findings, f => f.Code == FindingCode.DnssecCdsPending);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that expiring signatures and NSEC3 settings of the root and a top-level domain aren't reported, not even
+    /// for a name that the top-level domain itself says doesn't exist.
+    /// </summary>
+    [Theory]
+    [InlineData("www.example.test")]
+    [InlineData("nope.test")]
+    public async Task RootAndTopLevelDomain_HaveNoFindings(string name)
+    {
+        var network = TestDnssecNetwork.Standard(TestDenialKind.Nsec3);
+        network.Zone(".").Expiration = network.Zone("test").Expiration = Now.AddDays(1);
+        network.Zone("test").Iterations = 5;
+        network.Zone("test").Salt = [0xAB];
+        network.SignAll();
+
+        var result = await Validate(network, name);
+
+        Assert.True(result.Status == DnssecStatus.Secure, result.Reason);
+        Assert.Equal(FindingCode.DnssecSecure, Assert.Single(result.Findings).Code);
+    }
 }

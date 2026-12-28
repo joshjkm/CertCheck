@@ -290,7 +290,7 @@ public sealed partial class CaaChecker(IDnsResolver resolver, CaaIdentifierList?
         foreach (var malformed in properties.Where(p => p.Parsed is { Malformed: true }))
         {
             findings.Add(new Finding(Severity.Warning, FindingCode.CaaMalformed, $"Malformed CAA property at {relevant.Owner}",
-                $"{Format(malformed.Record)}: the issuer isn't a valid domain name. CAs don't accept a property they can't parse, so it allows no CA. " +
+                $"{Format(malformed.Record)}: the value doesn't follow the syntax of RFC 8659. CAs treat a property they can't parse as one that names no CA. " +
                 "The value must be the CA's domain name, optionally followed by \"; parameter=value\"."));
         }
 
@@ -376,7 +376,8 @@ public sealed partial class CaaChecker(IDnsResolver resolver, CaaIdentifierList?
     private static bool Is(CaaProperty property, string tag) => property.Tag.Equals(tag, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Parses an issue or issuewild value (RFC 8659 §4.2) into the CA's domain name and its parameters.
+    /// Parses an issue or issuewild value (RFC 8659 §4.2) into the CA's domain name and its parameters. A dot after the
+    /// domain name is accepted, though the syntax has none.
     /// </summary>
     /// <param name="property">The CAA property to parse.</param>
     /// <returns>The parsed value, or null when the property is not an issue or issuewild property.</returns>
@@ -388,13 +389,13 @@ public sealed partial class CaaChecker(IDnsResolver resolver, CaaIdentifierList?
         }
 
         var semicolon = property.Value.IndexOf(';', StringComparison.Ordinal);
-        var domain = (semicolon < 0 ? property.Value : property.Value[..semicolon]).Trim().TrimEnd('.').ToLowerInvariant();
-        var parameters = semicolon < 0
-            ? []
-            : property.Value[(semicolon + 1)..].Split(';').Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
-        return domain.Length == 0
-            ? new IssueValue(null, parameters, false)
-            : new IssueValue(domain, parameters, !IssuerDomainName().IsMatch(domain));
+        var domain = (semicolon < 0 ? property.Value : property.Value[..semicolon]).Trim(' ', '\t').TrimEnd('.').ToLowerInvariant();
+        var rest = semicolon < 0 ? string.Empty : property.Value[(semicolon + 1)..].Trim(' ', '\t');
+
+        // "ca.example;" is valid, but a semicolon after the last parameter isn't: it leaves an empty one.
+        var parameters = rest.Length == 0 ? [] : rest.Split(';').Select(p => p.Trim(' ', '\t')).ToList();
+        var malformed = (domain.Length > 0 && !IssuerDomainName().IsMatch(domain)) || !parameters.All(p => IssueParameter().IsMatch(p));
+        return new IssueValue(domain.Length == 0 ? null : domain, parameters, malformed);
     }
 
     /// <summary>
@@ -407,13 +408,20 @@ public sealed partial class CaaChecker(IDnsResolver resolver, CaaIdentifierList?
     /// <summary>
     /// Matches a valid issuer domain name: dot-separated labels of lower-case letters, digits and inner hyphens.
     /// </summary>
-    [GeneratedRegex(@"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")]
+    [GeneratedRegex(@"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\z")]
     private static partial Regex IssuerDomainName();
+
+    /// <summary>
+    /// Matches a valid parameter, <c>tag=value</c>: a tag of letters, digits and inner hyphens, and a value of printable
+    /// ASCII characters without spaces and semicolons (possibly empty), with optional white space around the equals sign.
+    /// </summary>
+    [GeneratedRegex(@"^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?[ \t]*=[ \t]*[\x21-\x3A\x3C-\x7E]*\z")]
+    private static partial Regex IssueParameter();
 
     /// <summary>A parsed issue or issuewild property value.</summary>
     /// <param name="Domain">The CA's domain name, or null for an empty value (no CA).</param>
     /// <param name="Parameters">The <c>tag=value</c> parameters, as published.</param>
-    /// <param name="Malformed">A value indicating whether the domain part is not a valid domain name.</param>
+    /// <param name="Malformed">A value indicating whether the value doesn't follow the syntax of RFC 8659.</param>
     internal sealed record IssueValue(string? Domain, IReadOnlyList<string> Parameters, bool Malformed);
 
     /// <summary>

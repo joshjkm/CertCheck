@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Headless;
+using CertCheck.App.Services;
 using CertCheck.App.Tests;
 
 [assembly: AvaloniaTestApplication(typeof(TestAppBuilder))]
@@ -17,9 +18,13 @@ public static class TestAppBuilder
     /// captured frames are real images, with the Inter font. Avalonia.Headless finds this method by its name.
     /// </summary>
     /// <returns>The configured application builder.</returns>
-    public static AppBuilder BuildAvaloniaApp() =>
-        AppBuilder.Configure<App>()
+    public static AppBuilder BuildAvaloniaApp()
+    {
+        // Like the app's entry point: on Linux the test process can crash without it (see the method).
+        NativeFontLibraries.Prepare();
+        return AppBuilder.Configure<App>()
             .UseSkia()
             .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
             .WithInterFont();
+    }
 }

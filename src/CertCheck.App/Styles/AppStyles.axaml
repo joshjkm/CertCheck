@@ -225,6 +225,11 @@
     <Setter Property="Foreground" Value="White" />
   </Style>
 
+  <!-- Screen readers read the text box inside an editable combo box, so it gets the combo box's name. -->
+  <Style Selector="ComboBox /template/ TextBox#PART_EditableTextBox">
+    <Setter Property="AutomationProperties.Name" Value="{Binding $parent[ComboBox].(AutomationProperties.Name)}" />
+  </Style>
+
   <!-- ===== Sidebar navigation ===== -->
   <Style Selector="ListBox.nav">
     <Setter Property="Background" Value="Transparent" />

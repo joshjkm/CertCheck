@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using CertCheck.Core.Tests.Infrastructure;
 
 namespace CertCheck.Core.Tests;
@@ -400,6 +403,73 @@ public class ChainAnalyzerTests
         AssertHas(analysis, FindingCode.NotForServerAuth, Severity.Warning);
     }
 
+    /// <summary>
+    /// Verifies that an intermediate whose EKU doesn't allow server certificates is an error for a server certificate,
+    /// supplied or sent, but not for a client certificate.
+    /// </summary>
+    [Theory]
+    [InlineData(ChainSourceKind.UserSupplied, true)]
+    [InlineData(ChainSourceKind.ServerSent, true)]
+    [InlineData(ChainSourceKind.UserSupplied, false)]
+    public void IntermediateForClientCertificatesOnly_IsAnErrorForAServerCertificate(ChainSourceKind source, bool serverAuth)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=CertCheck Client-Only CA", key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.2")], false));
+        var generator = X509SignatureGenerator.CreateForECDsa((ECDsa)Pki.Root.Key);
+        var clientOnly = new TestCert(request.Create(Pki.Root.Certificate.SubjectName, generator, TestPki.LongAgo, TestPki.FarFuture, [1, 2, 3]), key);
+        var leaf = TestPki.Leaf(clientOnly, "client-only.example.test", rsa: false, serverAuth: serverAuth);
+
+        var analysis = Analyze([leaf, clientOnly], options: new ChainAnalysisOptions { SourceKind = source });
+
+        Assert.Equal(serverAuth, analysis.Chain[1].Findings.Any(f => f is { Code: FindingCode.IssuerCannotSign, Severity: Severity.Error }));
+    }
+
+    /// <summary>
+    /// Verifies that an RSA-PSS signature over a SHA-1 digest is reported as weak, though its algorithm name doesn't
+    /// mention SHA-1, and one over SHA-256 isn't.
+    /// </summary>
+    [Theory]
+    [InlineData("SHA1", true)]
+    [InlineData("SHA256", false)]
+    public void RsaPssSignature_IsWeakWithSha1(string digest, bool weak)
+    {
+        var root = TestPki.Root("CertCheck PSS Root CA", rsa: true);
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var generator = weak ? new PssSha1Generator((RSA)root.Key) : X509SignatureGenerator.CreateForRSA((RSA)root.Key, RSASignaturePadding.Pss);
+        var now = DateTimeOffset.UtcNow;
+        var leaf = new TestCert(new CertificateRequest("CN=pss.example.test", key, HashAlgorithmName.SHA256)
+            .Create(root.Certificate.SubjectName, generator, now.AddDays(-1), now.AddDays(90), [1, 2, 3]), key);
+        using var store = new InMemoryTrustStore([root.ToOssl()], "Test trust store");
+
+        var analysis = Analyze([leaf], trustStore: store);
+
+        Assert.Equal("rsassaPss", analysis.EndEntity!.SignatureAlgorithm);
+        Assert.Equal(digest, analysis.EndEntity.SignatureDigest);
+        Assert.Equal(weak, analysis.Findings.Any(f => f.Code == FindingCode.WeakSignature && f.Detail.Contains("rsassaPss and SHA1")));
+    }
+
+    /// <summary>
+    /// Labels signatures RSA-PSS over SHA-1, which .NET's own generator refuses. They are made with SHA-256, because
+    /// Fedora and RHEL don't let anything sign with SHA-1, so they don't verify.
+    /// </summary>
+    /// <param name="key">The signing key.</param>
+    private sealed class PssSha1Generator(RSA key) : X509SignatureGenerator
+    {
+        /// <inheritdoc />
+        /// <remarks>id-RSASSA-PSS with empty parameters: the defaults are SHA-1 and a 20-byte salt.</remarks>
+        public override byte[] GetSignatureAlgorithmIdentifier(HashAlgorithmName hashAlgorithm) =>
+            [0x30, 0x0D, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0A, 0x30, 0x00];
+
+        /// <inheritdoc />
+        public override byte[] SignData(byte[] data, HashAlgorithmName hashAlgorithm) => key.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
+
+        /// <inheritdoc />
+        protected override PublicKey BuildPublicKey() => CreateForRSA(key, RSASignaturePadding.Pss).PublicKey;
+    }
+
     /// <summary>Verifies that an issuer that is not a CA is an error.</summary>
     [Fact]
     public void IntermediateThatIsNotACa_IsAnError()
@@ -603,6 +673,25 @@ public class ChainAnalyzerTests
             Assert.Equal(Severity.Info, finding.Severity);
             Assert.Contains("not included in exports", finding.Detail);
         }
+    }
+
+    /// <summary>
+    /// Verifies that a cross-signed copy this computer explicitly distrusts, or whose root it does, isn't exported.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DistrustedCrossSignedPath_IsNotIncluded(bool distrustRoot)
+    {
+        using var publicRoots = TestBundles.List(OldRoot);
+        using var store = new SystemTrustStore([Pki.Root.ToOssl()], [distrustRoot ? OldRoot.Sha256 : CrossSignedRoot.Sha256], "Test system store", null);
+        store.UsePublicRoots(publicRoots);
+
+        var analysis = Analyze([Pki.Leaf, Pki.Intermediate, CrossSignedRoot, OldRoot], trustStore: store);
+
+        Assert.True(analysis.IsTrusted);
+        Assert.False(Assert.Single(analysis.CrossSignedPaths).IsIncluded);
+        Assert.Null(analysis.IncludedCrossSignedPath);
     }
 
     /// <summary>
@@ -871,6 +960,131 @@ public class ChainAnalyzerTests
         Assert.Contains("allows no intermediate CA certificates below it (Basic Constraints pathlen:0) and there is 1: 'CertCheck Two-Way Issuing CA'.",
             finding.Detail);
         Assert.EndsWith("It is not included in exports.", finding.Detail);
+    }
+
+    /// <summary>
+    /// Verifies that of two versions of a CA (same name and key), the current one is followed and exported rather than
+    /// the expired one, in either order.
+    /// </summary>
+    [Theory]
+    [InlineData(ChainSourceKind.UserSupplied, true)]
+    [InlineData(ChainSourceKind.UserSupplied, false)]
+    [InlineData(ChainSourceKind.ServerSent, true)]
+    [InlineData(ChainSourceKind.ServerSent, false)]
+    public void IssuerChoice_PrefersTheRenewedVersionOfAnExpiredCa(ChainSourceKind source, bool expiredFirst)
+    {
+        var expired = TestPki.Intermediate(Pki.Root, "CertCheck Test Issuing CA", reuseKey: Pki.Intermediate.Key, notAfter: DateTimeOffset.UtcNow.AddDays(-5));
+        TestCert[] versions = expiredFirst ? [expired, Pki.Intermediate] : [Pki.Intermediate, expired];
+
+        var analysis = Analyze([Pki.Leaf, .. versions], options: new ChainAnalysisOptions { SourceKind = source });
+
+        Assert.Equal([Pki.Leaf.Sha256, Pki.Intermediate.Sha256, Pki.Root.Sha256], ChainOf(analysis));
+        Assert.Equal([Pki.Intermediate.Sha256], analysis.IssuerCertificates(includeRoot: false).Select(c => c.Sha256Fingerprint));
+        Assert.True(analysis.OpenSslVerified);
+        Assert.DoesNotContain(analysis.Findings, f => f.Severity == Severity.Error);
+    }
+
+    /// <summary>
+    /// Verifies that an expired certificate further up counts against a way up: the issuing CA whose issuer is current is
+    /// followed, though the other one is supplied first.
+    /// </summary>
+    [Fact]
+    public void IssuerChoice_LooksForExpiredCertificatesAlongTheWholePath()
+    {
+        var root = TestPki.Root("CertCheck Path-Wide Root CA");
+        var expiredPolicy = TestPki.Intermediate(root, "CertCheck Path-Wide Old Policy CA", notAfter: DateTimeOffset.UtcNow.AddDays(-5));
+        var policy = TestPki.Intermediate(root, "CertCheck Path-Wide Policy CA");
+        var issuingByExpired = TestPki.Intermediate(expiredPolicy, "CertCheck Path-Wide Issuing CA");
+        var issuing = TestPki.Intermediate(policy, "CertCheck Path-Wide Issuing CA", reuseKey: issuingByExpired.Key);
+        var leaf = TestPki.Leaf(issuing, "path-wide.example.test", rsa: false);
+        using var store = new InMemoryTrustStore([root.ToOssl()], "Test trust store");
+
+        var analysis = Analyze([leaf, issuingByExpired, expiredPolicy, issuing, policy], trustStore: store);
+
+        Assert.Equal([leaf.Sha256, issuing.Sha256, policy.Sha256, root.Sha256], ChainOf(analysis));
+    }
+
+    /// <summary>
+    /// Verifies that of versions that are all current, or all expired, the one valid longest is followed, and the first
+    /// supplied when they are valid equally long.
+    /// </summary>
+    [Theory]
+    [InlineData(20, 900, 1)]
+    [InlineData(900, 20, 0)]
+    [InlineData(-900, -20, 1)]
+    [InlineData(900, 900, 0)]
+    public void IssuerChoice_PrefersTheVersionValidLongest(int firstDays, int secondDays, int expected)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var first = TestPki.Intermediate(Pki.Root, "CertCheck Test Issuing CA", reuseKey: Pki.Intermediate.Key, notAfter: now.AddDays(firstDays));
+        var second = TestPki.Intermediate(Pki.Root, "CertCheck Test Issuing CA", reuseKey: Pki.Intermediate.Key, notAfter: now.AddDays(secondDays));
+
+        var analysis = Analyze([Pki.Leaf, first, second]);
+
+        Assert.Equal((expected == 0 ? first : second).Sha256, analysis.Chain[1].Certificate.Sha256Fingerprint);
+    }
+
+    /// <summary>
+    /// Verifies that a trusted root still comes first: an expired way up to it is preferred to a current one to an
+    /// untrusted root.
+    /// </summary>
+    [Fact]
+    public void IssuerChoice_PrefersATrustedRootToACurrentPath()
+    {
+        var expired = TestPki.Intermediate(Pki.Root, "CertCheck Test Issuing CA", reuseKey: Pki.Intermediate.Key, notAfter: DateTimeOffset.UtcNow.AddDays(-5));
+        var untrusted = TestPki.Intermediate(OldRoot, "CertCheck Test Issuing CA", reuseKey: Pki.Intermediate.Key);
+
+        var analysis = Analyze([Pki.Leaf, untrusted, OldRoot, expired]);
+
+        Assert.Equal([Pki.Leaf.Sha256, expired.Sha256, Pki.Root.Sha256], ChainOf(analysis));
+    }
+
+    /// <summary>
+    /// Returns a leaf and <paramref name="count"/> versions each of two CAs that issued each other, so nearly every
+    /// certificate has <paramref name="count"/> issuers and no way up ends at a root.
+    /// </summary>
+    private static List<TestCert> CasThatIssueEachOther(int count)
+    {
+        var a = TestPki.Root("CertCheck Mutual CA A");
+        var b = TestPki.Root("CertCheck Mutual CA B");
+        var certificates = new List<TestCert> { TestPki.Leaf(a, "mutual.example.test", rsa: false) };
+        for (var i = 0; i < count; i++)
+        {
+            certificates.Add(TestPki.Intermediate(b, "CertCheck Mutual CA A", reuseKey: a.Key));
+            certificates.Add(TestPki.Intermediate(a, "CertCheck Mutual CA B", reuseKey: b.Key));
+        }
+
+        return certificates;
+    }
+
+    /// <summary>
+    /// Verifies that a server can't keep the analysis busy with many certificates that all issue each other.
+    /// </summary>
+    [Fact]
+    public void ManyCertificatesThatIssueEachOther_AreAnalyzedQuickly()
+    {
+        var certificates = CasThatIssueEachOther(14);
+        using var store = InMemoryTrustStore.Empty;
+        var started = Stopwatch.GetTimestamp();
+
+        var analysis = Analyze(certificates, options: ServerSent, trustStore: store);
+
+        // Well under a second; before the checks were kept and the search limited as a whole, over 20 seconds.
+        Assert.InRange(Stopwatch.GetElapsedTime(started), TimeSpan.Zero, TimeSpan.FromSeconds(10));
+        Assert.False(analysis.IsTrusted);
+    }
+
+    /// <summary>Verifies that cancelling stops the search for a chain, not only a wait for the operating system.</summary>
+    [Fact]
+    public void Cancellation_StopsTheSearch()
+    {
+        var certificates = CasThatIssueEachOther(2).Select(c => c.ToOssl()).ToList();
+        using var store = InMemoryTrustStore.Empty;
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        Assert.Throws<OperationCanceledException>(() => new ChainAnalyzer(store).Analyze(certificates, null, ServerSent, cancelled.Token));
+        certificates.ForEach(c => c.Dispose());
     }
 
     /// <summary>

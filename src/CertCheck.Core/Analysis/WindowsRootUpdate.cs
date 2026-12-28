@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using CertCheck.Core.Certificates;
 
@@ -14,6 +15,14 @@ internal interface IOnDemandRootSource
     /// <param name="certificate">The certificate to anchor.</param>
     /// <returns>The DER encoding of the root, or null when the operating system trusts none.</returns>
     byte[]? FindTrustedRoot(OsslCertificate certificate);
+
+    /// <summary>
+    /// Returns whether the operating system lets a trusted root anchor TLS server certificates; it can trust a root for
+    /// other purposes only, e.g. code signing.
+    /// </summary>
+    /// <param name="root">A root the operating system trusts.</param>
+    /// <returns>False only when the operating system says the root isn't valid for TLS servers.</returns>
+    bool AllowsServerAuthentication(OsslCertificate root) => true;
 }
 
 /// <summary>
@@ -37,6 +46,35 @@ internal sealed class WindowsRootUpdate : IOnDemandRootSource
     /// <summary>The chain statuses that mean Windows doesn't anchor the chain at a trusted root.</summary>
     private const X509ChainStatusFlags NotAnchored = X509ChainStatusFlags.UntrustedRoot | X509ChainStatusFlags.PartialChain |
                                                      X509ChainStatusFlags.ExplicitDistrust | X509ChainStatusFlags.Cyclic;
+
+    /// <summary>OID of the TLS server authentication purpose.</summary>
+    private const string ServerAuthenticationOid = "1.3.6.1.5.5.7.3.1";
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The restriction is a property of the root in the certificate store, not part of the certificate, so only the
+    /// chain engine tells. The root is already on this computer: nothing is downloaded.
+    /// </remarks>
+    public bool AllowsServerAuthentication(OsslCertificate root)
+    {
+        using var target = X509CertificateLoader.LoadCertificate(root.ToDer());
+        using var chain = new X509Chain();
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.DisableCertificateDownloads = true;
+        chain.ChainPolicy.ApplicationPolicy.Add(new Oid(ServerAuthenticationOid));
+        chain.Build(target);
+        try
+        {
+            return !chain.ChainStatus.Any(s => (s.Status & X509ChainStatusFlags.NotValidForUsage) != 0);
+        }
+        finally
+        {
+            foreach (var element in chain.ChainElements)
+            {
+                element.Certificate.Dispose();
+            }
+        }
+    }
 
     /// <inheritdoc />
     public byte[]? FindTrustedRoot(OsslCertificate certificate)

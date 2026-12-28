@@ -414,6 +414,21 @@ public sealed class CaaCheckerTests
         Assert.Contains("accounturi=https://ca.test/acct/1; validationmethods=dns-01", parameters.Detail);
     }
 
+    /// <summary>
+    /// Verifies that a record for the issuing CA with a parameter that isn't <c>tag=value</c> allows no CA (RFC 8659
+    /// §4.2).
+    /// </summary>
+    [Fact]
+    public async Task MalformedParameter_AllowsNoCa()
+    {
+        using var server = new TestDnsServer(new TestZone().Caa("example.test", 0, "issue", "ca.test; policy"));
+        var report = await Check(server, Leaf("www.example.test"));
+
+        Single(report, FindingCode.CaaMalformed);
+        Single(report, FindingCode.CaaNoIssuance);
+        Assert.DoesNotContain(report.AllFindings, f => f.Code == FindingCode.CaaAuthorized);
+    }
+
     /// <summary>Verifies that a set with only an iodef record is reported as not restricting issuance.</summary>
     [Fact]
     public async Task OnlyIodef_DoesNotRestrict()
@@ -600,6 +615,15 @@ public sealed class CaaCheckerTests
     [InlineData("", null, false, 0)]
     [InlineData("ca_test", "ca_test", true, 0)]
     [InlineData("-ca.test", "-ca.test", true, 0)]
+    [InlineData("ca.test;", "ca.test", false, 0)]
+    [InlineData("ca.test; a-b = x=y\t;c=", "ca.test", false, 2)]
+    [InlineData("ca.test; policy", "ca.test", true, 1)]
+    [InlineData("ca.test; =x", "ca.test", true, 1)]
+    [InlineData("ca.test; a_b=x", "ca.test", true, 1)]
+    [InlineData("ca.test; a=x y", "ca.test", true, 1)]
+    [InlineData("ca.test; a=x;", "ca.test", true, 2)]
+    [InlineData("ca.test\n", "ca.test\n", true, 0)]
+    [InlineData("; policy", null, true, 1)]
     public void ParseIssueValue(string value, string? domain, bool malformed, int parameters)
     {
         var parsed = CaaChecker.Parse(new CaaProperty(0, "issue", value))!;

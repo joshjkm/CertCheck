@@ -13,7 +13,7 @@
     <Border Grid.Row="1" Classes="card" Margin="0,0,8,14">
       <StackPanel Spacing="12">
         <Grid ColumnDefinitions="*,Auto,Auto">
-          <TextBox Classes="big" Text="{Binding Name}"
+          <TextBox Classes="big" Text="{Binding Name}" AutomationProperties.Name="Name or IP address to look up"
                    PlaceholderText="example.com   ·   _dmarc.example.com   ·   192.0.2.10 (reverse lookup)">
             <TextBox.InnerLeftContent>
               <PathIcon Data="{StaticResource IconMagnify}" Width="18" Height="18" Margin="12,0,0,0"
@@ -24,7 +24,7 @@
             </TextBox.KeyBindings>
           </TextBox>
           <ComboBox Grid.Column="1" Width="170" Margin="10,0,0,0" MinHeight="42" VerticalAlignment="Stretch" VerticalContentAlignment="Center"
-                    ItemsSource="{Binding TypeOptions}" SelectedItem="{Binding SelectedType}" ToolTip.Tip="Record type" />
+                    ItemsSource="{Binding TypeOptions}" SelectedItem="{Binding SelectedType}" AutomationProperties.Name="Record type" ToolTip.Tip="Record type" />
           <Panel Grid.Column="2" Margin="10,0,0,0">
             <Button Classes="accent big" MinWidth="120" Command="{Binding LookupCommand}" IsVisible="{Binding !LookupCommand.IsRunning}">
               <StackPanel Orientation="Horizontal" Spacing="8">

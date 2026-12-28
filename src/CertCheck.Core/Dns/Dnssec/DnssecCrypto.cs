@@ -16,6 +16,14 @@ public enum VerifyResult
     Unsupported,
 }
 
+/// <summary>Verifies one signature, as <see cref="DnssecCrypto.Verify"/> does.</summary>
+/// <param name="algorithm">The DNSSEC algorithm number.</param>
+/// <param name="publicKey">The public key field of the DNSKEY.</param>
+/// <param name="data">The signed data.</param>
+/// <param name="signature">The signature field of the RRSIG.</param>
+/// <returns>Whether the signature verifies.</returns>
+internal delegate VerifyResult SignatureVerifier(int algorithm, ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature);
+
 /// <summary>
 /// DNSSEC cryptography through OpenSSL: signature verification for the algorithms in use (RFC 8624), DS digests, key
 /// tags (RFC 4034 Appendix B) and NSEC3 hashes (RFC 5155 §5).

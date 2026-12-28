@@ -130,6 +130,9 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
     /// <summary>The largest response head (status line and headers) accepted, in bytes.</summary>
     private const int MaxHeaderBytes = 64 * 1024;
 
+    /// <summary>The most interim (1xx) responses skipped before the final one.</summary>
+    private const int MaxInterimResponses = 20;
+
     /// <summary>UTF-8 that throws on invalid bytes instead of replacing them.</summary>
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -314,6 +317,7 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
         transport.Write(Encoding.ASCII.GetBytes(message), cancellationToken);
 
         var reader = new ResponseReader(transport, cancellationToken);
+        var interim = 0;
         while (true)
         {
             var head = reader.ReadHead();
@@ -328,6 +332,12 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
             if (status is >= 100 and < 200)
             {
                 // Interim responses such as 100 Continue and 103 Early Hints come before the real response.
+                if (++interim > MaxInterimResponses)
+                {
+                    throw new HttpProbeException($"{HostOf(url)} sent more than {MaxInterimResponses} interim (1xx) responses without a final one.",
+                        tls, connectedTo);
+                }
+
                 continue;
             }
 
@@ -468,8 +478,8 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
         private ReadOnlySpan<byte> Pending => _buffer.AsSpan(_start, _end - _start);
 
         /// <summary>
-        /// Reads more data from the transport into the buffer, growing it when needed; returns false at the end of the
-        /// stream.
+        /// Reads more data from the transport into the buffer, dropping consumed bytes and growing it when needed; returns
+        /// false at the end of the stream.
         /// </summary>
         private bool Fill()
         {
@@ -489,9 +499,9 @@ public sealed class HttpProbe(IDnsResolver resolver, ITrustStore trustStore)
             if (_end + read > _buffer.Length)
             {
                 var pending = _end - _start;
-                var bigger = new byte[Math.Max(_buffer.Length * 2, pending + read)];
-                Pending.CopyTo(bigger);
-                _buffer = bigger;
+                var target = pending + read > _buffer.Length ? new byte[Math.Max(_buffer.Length * 2, pending + read)] : _buffer;
+                Pending.CopyTo(target);
+                _buffer = target;
                 _start = 0;
                 _end = pending;
             }

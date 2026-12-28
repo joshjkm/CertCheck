@@ -195,8 +195,8 @@ public sealed class EmailChecker(IDnsResolver resolver, IMtaStsPolicyFetcher? po
             findings.Add(mxDnssec.Status != DnssecStatus.Insecure
                 ? new Finding(Severity.Info, FindingCode.DaneNotInUse, "DANE isn't in use",
                     "None of the mail servers has TLSA records (_25._tcp.<mail server>). With DNSSEC in place, publishing a 3 1 1 TLSA record for each mail server's key lets senders that use DANE (such as Postfix and Exchange Online) require TLS with that key.")
-                : new Finding(Severity.Info, FindingCode.DaneNotInUse, "DANE isn't available: the domain's MX records aren't DNSSEC-signed",
-                    "DANE needs DNSSEC for the domain and its mail servers; MTA-STS protects mail delivery without it."));
+                : new Finding(Severity.Info, FindingCode.DaneNotInUse, "DANE isn't in use: the domain's MX records aren't DNSSEC-signed",
+                    "For every sender that supports DANE to use it, both the domain and its mail servers need DNSSEC; MTA-STS protects mail delivery without it."));
         }
 
         yield return new EmailCheckSection
@@ -207,6 +207,7 @@ public sealed class EmailChecker(IDnsResolver resolver, IMtaStsPolicyFetcher? po
             Summary = dane.Any(d => d.LookupFailed) ? "TLSA lookup fails"
                 : used > 0 ? $"In use on {used} of {dane.Count} mail {(dane.Count == 1 ? "server" : "servers")}" + (notChecked.Count > 0 ? $", {notChecked.Count} not checked" : string.Empty)
                 : notChecked.Count > 0 ? notCheckedReasons.Count == 1 ? $"Not checked ({notCheckedReasons[0]})" : "Not checked"
+                : dane.Any(d => d.SenderDecides) ? "Published, used by some senders only"
                 : dane.Any(d => d.Records.Count > 0) ? "Published, not used"
                 : "Not in use",
             Records = dane.SelectMany(d => d.Records.Select(r => $"{d.TlsaName}. TLSA {r.Text}")).ToList(),
@@ -214,6 +215,12 @@ public sealed class EmailChecker(IDnsResolver resolver, IMtaStsPolicyFetcher? po
             Findings = findings,
         };
     }
+
+    /// <summary>Lists names for a finding: the first ten, and how many more there are.</summary>
+    /// <param name="names">The names.</param>
+    /// <returns>The names, e.g. <c>a.example, b.example and 3 more</c>.</returns>
+    internal static string NameSome(IReadOnlyCollection<string> names) =>
+        string.Join(", ", names.Take(10)) + (names.Count > 10 ? $" and {names.Count - 10} more" : string.Empty);
 
     /// <summary>Returns a finding for a query that failed (timeout, SERVFAIL, REFUSED…).</summary>
     /// <param name="response">The response to the query.</param>

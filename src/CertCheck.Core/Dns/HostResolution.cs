@@ -25,6 +25,9 @@ public sealed class HostResolutionException(string host, string reason) : Except
 /// </summary>
 public static class HostResolution
 {
+    /// <summary>The resolver configuration file of Linux and macOS.</summary>
+    private const string ResolvConf = "/etc/resolv.conf";
+
     /// <summary>
     /// Resolves a host name to the addresses to connect to, IPv4 first (more commonly reachable), then IPv6.
     /// </summary>
@@ -89,12 +92,19 @@ public static class HostResolution
     /// <returns>
     /// The suffixes, lower-case and without duplicates; empty when none are configured or the settings can't be read.
     /// </returns>
-    public static IReadOnlyList<string> SystemSearchSuffixes()
+    public static IReadOnlyList<string> SystemSearchSuffixes() => SystemSearchSuffixes(OperatingSystem.IsWindows() ? null : ResolvConf);
+
+    /// <summary>
+    /// Reads the search suffixes from the network connections, or from a <c>resolv.conf</c> file when
+    /// <paramref name="resolvConf"/> isn't null, then adds the computer's primary DNS domain.
+    /// </summary>
+    internal static IReadOnlyList<string> SystemSearchSuffixes(string? resolvConf)
     {
         var suffixes = new List<string>();
         try
         {
-            suffixes.AddRange(NameServer.ResolveNameServers(skipIPv6SiteLocal: true, fallbackToGooglePublicDns: false)
+            // DnsClient keeps only one suffix per server, so it would lose all but one name of a search list.
+            suffixes.AddRange(resolvConf is not null ? ResolvConfSuffixes(File.ReadAllText(resolvConf)) : NameServer.ResolveNameServers(skipIPv6SiteLocal: true, fallbackToGooglePublicDns: false)
                 .Select(n => n.DnsSuffix).OfType<string>());
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -118,6 +128,25 @@ public static class HostResolution
     }
 
     /// <summary>
+    /// Returns the search list of a <c>resolv.conf</c> file: the names of its last <c>search</c> line, or the name of its
+    /// last <c>domain</c> line, whichever comes last (resolv.conf(5)).
+    /// </summary>
+    private static string[] ResolvConfSuffixes(string text)
+    {
+        string[] suffixes = [];
+        foreach (var line in text.Split('\n'))
+        {
+            var words = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (words is ["search" or "domain", _, ..])
+            {
+                suffixes = words[0] == "search" ? words[1..] : [words[1]];
+            }
+        }
+
+        return suffixes;
+    }
+
+    /// <summary>
     /// Connects a TCP socket to <paramref name="host"/>, resolved with <paramref name="resolver"/>, trying each address
     /// in turn. Every address but the last gets <paramref name="perAddressTimeout"/> before the next one is tried.
     /// </summary>
@@ -132,12 +161,25 @@ public static class HostResolution
     public static async Task<Socket> ConnectAsync(this IDnsResolver resolver, string host, int port, TimeSpan perAddressTimeout, CancellationToken cancellationToken)
     {
         var addresses = await resolver.ResolveHostAsync(host, cancellationToken).ConfigureAwait(false);
+        return await ConnectAsync(addresses, host, port, perAddressTimeout, family => new Socket(family, SocketType.Stream, ProtocolType.Tcp), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Connects to the first of the addresses that accepts the connection, with sockets from
+    /// <paramref name="createSocket"/>. An address whose family this computer doesn't support (e.g. IPv6 turned off) counts
+    /// as one that doesn't.
+    /// </summary>
+    internal static async Task<Socket> ConnectAsync(IReadOnlyList<IPAddress> addresses, string host, int port, TimeSpan perAddressTimeout,
+        Func<AddressFamily, Socket> createSocket, CancellationToken cancellationToken)
+    {
         Exception? last = null;
         for (var i = 0; i < addresses.Count; i++)
         {
-            var socket = new Socket(addresses[i].AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            Socket? socket = null;
             try
             {
+                socket = createSocket(addresses[i].AddressFamily);
+                socket.NoDelay = true;
                 using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 if (i < addresses.Count - 1)
                 {
@@ -149,17 +191,17 @@ public static class HostResolution
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                socket.Dispose();
+                socket?.Dispose();
                 last = new SocketException((int)SocketError.TimedOut, $"Connection to {addresses[i]}:{port} timed out.");
             }
             catch (SocketException ex)
             {
-                socket.Dispose();
+                socket?.Dispose();
                 last = ex;
             }
             catch
             {
-                socket.Dispose();
+                socket?.Dispose();
                 throw;
             }
         }

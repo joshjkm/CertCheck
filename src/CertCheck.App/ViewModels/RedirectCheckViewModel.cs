@@ -310,8 +310,8 @@ public sealed partial class RedirectCheckViewModel : ViewModelBase
     {
         if (_result is not null)
         {
-            await _platform.CopyTextAsync(RedirectChecker.ToText(_result));
-            Status = "The report was copied to the clipboard.";
+            Status = await _platform.TryCopyTextAsync(RedirectChecker.ToText(_result),
+                "The report was copied to the clipboard.");
         }
     }
 
@@ -327,7 +327,8 @@ public sealed partial class RedirectCheckViewModel : ViewModelBase
         var url = hop.Hop.Url;
         var host = HttpProbe.HostOf(url);
         var port = url.IsDefaultPort ? string.Empty : ":" + url.Port.ToString(CultureInfo.InvariantCulture);
-        if (hop.Hop.UsedConnectTo && hop.Hop.RemoteAddress is { } address)
+        // A connection that failed has no remote address: the server is still the one DNS was bypassed for.
+        if (hop.Hop.UsedConnectTo && (hop.Hop.RemoteAddress ?? _result?.ConnectToAddresses.FirstOrDefault()) is { } address)
         {
             var ip = address.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{address}]" : address.ToString();
             ScanHandler?.Invoke(ip + (port.Length == 0 ? ":443" : port), host);

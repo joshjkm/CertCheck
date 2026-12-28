@@ -49,6 +49,29 @@ public sealed class DaneTests
     /// <summary>Creates a TLSA record with the given usage, selector, matching type and data in hexadecimal.</summary>
     private static TlsaRecord Tlsa(int usage, int selector, int matching, string hex) => new(usage, selector, matching, Convert.FromHexString(hex));
 
+    /// <summary>
+    /// Verifies that an MX host whose name can't have TLSA records (a space, or too long with the <c>_25._tcp.</c>
+    /// prefix) is reported as not checked, and doesn't stop the check of the other hosts.
+    /// </summary>
+    [Fact]
+    public async Task InvalidMxHostName_IsNotChecked_AndDoesntStopTheOthers()
+    {
+        var network = Network($"3 1 1 {Spki256(MxCert.Value)}").SignAll();
+        var validator = new DnssecValidator(network, network.Anchors);
+        var mx = await validator.ValidateAsync(DnsName.Parse("example.test"), RrType.MX, Now, Ct);
+        var label = new string('a', 60);
+        string[] hosts = ["bad host.example.test", $"{label}.{label}.{label}.{label}.example", "mail1.example.test"];
+
+        var dane = await new DaneAnalyzer(validator).AnalyzeAsync([.. hosts.Select(h => new MailServer(10, h, ["127.0.0.1"], null))], mx, Now, Ct);
+
+        Assert.All(dane.Take(2), d =>
+        {
+            Assert.Equal(MailDane.InvalidName, d.NotCheckedReason);
+            Assert.Equal(FindingCode.DaneNotChecked, Assert.Single(d.Findings).Code);
+        });
+        Assert.True(dane[2].Applies);
+    }
+
     // ---- Matching ----
 
     /// <summary>
@@ -156,6 +179,43 @@ public sealed class DaneTests
         Assert.Equal(TlsaMatch.Match, TlsaMatcher.Match([Tlsa(2, 1, 1, Spki256(ca))], await Scan(leaf: leaf, chain: [ca, root]), Now).Result);
     }
 
+    /// <summary>
+    /// Verifies that a DANE-TA record matches a cross-signed root the server sends, though this computer trusts the
+    /// self-signed copy of that root and the analyzed chain ends there, and that the path to it is still validated.
+    /// </summary>
+    [Fact]
+    public async Task DaneTa_MatchesACrossSignedRootTheServerSends()
+    {
+        var cross = TestPki.Intermediate(TestPki.Root("CertCheck Test Old Root"), "CertCheck Test Root CA", reuseKey: Pki.Root.Key);
+        var record = Tlsa(2, 1, 1, Spki256(cross));
+        var scan = await Scan(chain: [Pki.Intermediate, cross]);
+        Assert.DoesNotContain(scan.Analysis.Chain, e => e.Certificate.Sha256Fingerprint == scan.ServedCertificates[2].Sha256Fingerprint);
+
+        Assert.Equal(TlsaMatch.Match, TlsaMatcher.Match([record], scan).Result);
+
+        // Without the intermediate, the certificates sent don't lead from the server's certificate to it.
+        var gap = TlsaMatcher.Match([record], await Scan(chain: [cross]));
+        Assert.Equal(TlsaMatch.NoMatch, gap.Result);
+        Assert.Contains("doesn't issue its certificate", gap.Detail);
+        Assert.Contains("certificate has expired", TlsaMatcher.Match([record], await Scan(chain: [Pki.Intermediate, cross],
+            leaf: TestPki.Leaf(Pki.Intermediate, "www.example.test", rsa: false, notBefore: Now.AddDays(-400), notAfter: Now.AddDays(-30))), Now).Detail);
+    }
+
+    /// <summary>
+    /// Verifies that a DANE-TA record for an unrelated CA the server sends doesn't match, nor one for the server's own
+    /// certificate sent a second time as if it were a CA.
+    /// </summary>
+    [Fact]
+    public async Task DaneTa_CertificateThatDoesntIssueTheServers_DoesntMatch()
+    {
+        var other = TestPki.Root("CertCheck Test Unrelated CA");
+        var unrelated = TlsaMatcher.Match([Tlsa(2, 1, 1, Spki256(other))], await Scan(chain: [Pki.Intermediate, other]), Now);
+
+        Assert.Equal(TlsaMatch.NoMatch, unrelated.Result);
+        Assert.Contains("doesn't issue its certificate", unrelated.Detail);
+        Assert.Equal(TlsaMatch.NoMatch, TlsaMatcher.Match([Tlsa(2, 1, 1, Spki256(Pki.Leaf))], await Scan(chain: [Pki.Leaf, Pki.Intermediate]), Now).Result);
+    }
+
     /// <summary>Verifies that a DANE-TA record for a root the server doesn't send doesn't match.</summary>
     [Fact]
     public async Task DaneTa_ForARootTheServerDoesntSend_DoesntMatch() =>
@@ -261,8 +321,8 @@ public sealed class DaneTests
     }
 
     /// <summary>
-    /// Verifies that TLSA records in an unsigned zone don't apply, with a finding saying that the MX records aren't
-    /// DNSSEC-signed.
+    /// Verifies that TLSA records in an unsigned zone don't apply, with a finding saying that the mail server's
+    /// addresses aren't DNSSEC-signed.
     /// </summary>
     [Fact]
     public async Task TlsaInAnUnsignedZone_IsIgnored_AndWarns()
@@ -272,7 +332,41 @@ public sealed class DaneTests
         Assert.False(dane.Applies);
         var finding = Assert.Single(dane.Findings);
         Assert.Equal(FindingCode.DaneNotApplicable, finding.Code);
-        Assert.Contains("MX records aren't DNSSEC-signed", finding.Detail);
+        Assert.Contains("addresses of mail1.example.test aren't DNSSEC-signed", finding.Detail);
+        Assert.Contains("are ignored", finding.Title);
+        Assert.False(dane.SenderDecides);
+    }
+
+    /// <summary>
+    /// Verifies that for a signed mail server of an unsigned domain (e.g. a hosting provider's), the TLSA records aren't
+    /// called ignored and there is no advice to remove them: some senders use them (RFC 7672 §2.2.1).
+    /// </summary>
+    [Fact]
+    public async Task OnlyTheMxRecordsUnsigned_SomeSendersUseDane_NoAdviceToRemoveTheRecords()
+    {
+        var network = Network(signed: false);
+        network.Zone("example.test").Data.RemoveAll(r => r.Type == RrType.MX);
+        network.Zone("example.test").Add("@ 300 IN MX 10 mx.provider.test.");
+        network.Add(new TestSignedZone("provider.test", TestKey.Ecdsa(true), TestKey.Ecdsa(false)))
+            .Add("mx 300 IN A 127.0.0.1").Add($"_25._tcp.mx 300 IN TLSA 3 1 1 {Spki256(MxCert.Value)}");
+        network.SignAll();
+        var validator = new DnssecValidator(network, network.Anchors);
+        var mx = await validator.ValidateAsync(DnsName.Parse("example.test"), RrType.MX, Now, Ct);
+        Assert.Equal(DnssecStatus.Insecure, mx.Status);
+
+        var dane = await new DaneAnalyzer(validator).AnalyzeAsync([new MailServer(10, "mx.provider.test", ["127.0.0.1"], null)], mx, Now, Ct);
+
+        var host = Assert.Single(dane);
+        Assert.Equal(DnssecStatus.Secure, host.Status);
+        Assert.False(host.Applies);
+        Assert.True(host.SenderDecides);
+        Assert.Contains("used by some senders only", host.Summary);
+        var finding = Assert.Single(host.Findings);
+        Assert.Equal(FindingCode.DaneNotApplicable, finding.Code);
+        Assert.Equal(Severity.Warning, finding.Severity);
+        Assert.DoesNotContain("ignored", finding.Title);
+        Assert.DoesNotContain("remove", finding.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Published, used by some senders only", Assert.Single(EmailChecker.DaneSection(mx, dane)).Summary);
     }
 
     /// <summary>
@@ -755,11 +849,12 @@ public sealed class DaneTests
     /// <param name="startTls">Whether the SMTP server offers STARTTLS.</param>
     /// <param name="port">The mail port to connect to, or null for the test SMTP server's port.</param>
     /// <param name="domain">The mail domain to check: example.test, or lists.example.test, an alias for it.</param>
-    private static async Task<EmailReport> CheckEmail(TestDnssecNetwork network, TestCert serverCert, bool startTls = true, int? port = null, string domain = "example.test")
+    /// <param name="script">What the SMTP server says, instead of <paramref name="startTls"/>.</param>
+    private static async Task<EmailReport> CheckEmail(TestDnssecNetwork network, TestCert serverCert, bool startTls = true, int? port = null, string domain = "example.test", SmtpScript? script = null)
     {
         using var dns = new TestDnsServer(new TestZone().Mx("example.test", 10, "mail1.example.test").A("mail1.example.test", "127.0.0.1")
             .Cname("lists.example.test", "example.test"));
-        using var smtp = new TestTlsServer(serverCert, [Pki.Intermediate], smtp: new SmtpScript { Capabilities = startTls ? ["STARTTLS"] : ["PIPELINING"] },
+        using var smtp = new TestTlsServer(serverCert, [Pki.Intermediate], smtp: script ?? new SmtpScript { Capabilities = startTls ? ["STARTTLS"] : ["PIPELINING"] },
             address: IPAddress.Loopback);
         var resolver = await DnsClientResolver.CreateAsync(new DnsResolverOptions { Server = dns.Address, Timeout = TimeSpan.FromSeconds(2) }, Ct);
         var checker = new EmailChecker(resolver, null, new TlsScanner(Pki.TrustStore()), new DnssecValidator(network, network.Anchors)) { MailPort = port ?? smtp.Port };
@@ -894,6 +989,35 @@ public sealed class DaneTests
         var report = await CheckEmail(Network($"3 1 1 {Spki256(MxCert.Value)}").SignAll(), MxCert.Value, startTls: false);
 
         Assert.Contains(report.MailTls!.Hosts[0].Findings, f => f.Code == FindingCode.DaneStartTlsMissing && f.Severity == Severity.Error);
+    }
+
+    /// <summary>
+    /// Verifies that a mail server with TLSA records that offers STARTTLS but refuses it is an error too, also without
+    /// MTA-STS.
+    /// </summary>
+    [Fact]
+    public async Task Email_StartTlsRefusedWithDane_IsAnError()
+    {
+        var report = await CheckEmail(Network($"3 1 1 {Spki256(MxCert.Value)}").SignAll(), MxCert.Value, script: new SmtpScript { StartTlsReply = "454 TLS not available" });
+
+        var finding = Assert.Single(report.MailTls!.Hosts[0].Findings, f => f.Code == FindingCode.DaneStartTlsMissing);
+        Assert.Equal(Severity.Error, finding.Severity);
+        Assert.StartsWith("STARTTLS fails on mail1.example.test", finding.Title, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Verifies that a mail server with TLSA records whose TLS handshake fails after STARTTLS is an error.
+    /// </summary>
+    [Fact]
+    public async Task Email_HandshakeFailsWithDane_IsAnError()
+    {
+        // Answers in plain text where TLS should start.
+        var report = await CheckEmail(Network($"3 1 1 {Spki256(MxCert.Value)}").SignAll(), MxCert.Value,
+            script: new SmtpScript { StartTlsReply = "220 Ready\r\n500 not TLS" });
+
+        var host = report.MailTls!.Hosts[0];
+        Assert.Equal(TlsFailureKind.HandshakeFailed, host.Addresses[0].FailureKind);
+        Assert.Contains(host.Findings, f => f.Code == FindingCode.DaneStartTlsMissing && f.Severity == Severity.Error && f.Title.StartsWith("The TLS handshake fails", StringComparison.Ordinal));
     }
 
     /// <summary>

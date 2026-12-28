@@ -58,6 +58,14 @@ public interface ITrustStore
     bool IsDistrusted(OsslCertificate certificate);
 
     /// <summary>
+    /// Returns whether this computer lets a trusted root anchor TLS server certificates. Windows trusts some roots for
+    /// other purposes only, e.g. code signing.
+    /// </summary>
+    /// <param name="root">A trusted root.</param>
+    /// <returns>False only when the root is known not to be trusted for TLS servers.</returns>
+    bool AllowsServerAuthentication(OsslCertificate root) => true;
+
+    /// <summary>
     /// Gets Mozilla's public root list (curl CA bundle) for cross-checks, or null when none is available. Its roots are
     /// candidates and references only: a chain is trusted only when this store trusts its root.
     /// </summary>
@@ -151,6 +159,10 @@ public class InMemoryTrustStore : ITrustStore, IDisposable
     /// Always false: an explicit list distrusts nothing; it just doesn't trust what it doesn't contain.
     /// </remarks>
     public virtual bool IsDistrusted(OsslCertificate certificate) => false;
+
+    /// <inheritdoc />
+    /// <remarks>Always true: an explicit list trusts its roots for every purpose.</remarks>
+    public virtual bool AllowsServerAuthentication(OsslCertificate root) => true;
 
     /// <inheritdoc />
     public PublicRootList? PublicRoots => _publicRoots;
@@ -251,6 +263,8 @@ public sealed class SystemTrustStore : InMemoryTrustStore
     private readonly TimeProvider _time;
     /// <summary>The latest lookup of each certificate, by SHA-256 fingerprint.</summary>
     private readonly ConcurrentDictionary<string, Lookup> _lookups = new(StringComparer.Ordinal);
+    /// <summary>Whether each root asked about is trusted for TLS servers, by SHA-256 fingerprint.</summary>
+    private readonly ConcurrentDictionary<string, bool> _allowsServers = new(StringComparer.Ordinal);
 
     /// <summary>Initializes a new instance of the <see cref="SystemTrustStore"/> class.</summary>
     /// <param name="roots">
@@ -320,6 +334,21 @@ public sealed class SystemTrustStore : InMemoryTrustStore
 
     /// <inheritdoc />
     public override bool IsDistrusted(OsslCertificate certificate) => _distrusted.Contains(certificate.Sha256Fingerprint);
+
+    /// <inheritdoc />
+    /// <remarks>Asked once for each root. When the operating system can't answer, the root counts as unrestricted.</remarks>
+    public override bool AllowsServerAuthentication(OsslCertificate root) => _onDemand is null ||
+        _allowsServers.GetOrAdd(root.Sha256Fingerprint, _ =>
+        {
+            try
+            {
+                return _onDemand.AllowsServerAuthentication(root);
+            }
+            catch (Exception ex) when (ex is CryptographicException or OpenSslException)
+            {
+                return true;
+            }
+        });
 
     /// <inheritdoc />
     public override bool CanAddSystemRoots => _onDemand is not null;
@@ -395,7 +424,7 @@ public sealed class SystemTrustStore : InMemoryTrustStore
             return null;
         }
 
-        // Self-signed (signature checked by OpenSSL) and not explicitly distrusted, or it isn't used.
+        // Self-signed and not explicitly distrusted, or it isn't used.
         var fingerprint = root.Sha256Fingerprint;
         if (!root.Info.IsSelfSigned || _distrusted.Contains(fingerprint))
         {

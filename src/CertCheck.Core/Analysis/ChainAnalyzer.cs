@@ -36,9 +36,10 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
     private const int MaxDepth = 12;
 
     /// <summary>
-    /// The most certificates one search for the ways up from a candidate issuer or cross-signed copy looks at.
+    /// The most certificates one analysis looks at while searching for the ways up from candidate issuers and
+    /// cross-signed copies. Real chains need a few dozen at most.
     /// </summary>
-    private const int MaxSearch = 500;
+    private const int MaxSearch = 2000;
 
     /// <summary>Gets the trusted roots that anchor chains.</summary>
     public ITrustStore TrustStore { get; } = trustStore;
@@ -54,7 +55,8 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
     /// <param name="privateKey">The private key to match with the certificates, or null.</param>
     /// <param name="options">The analysis options, or null for the defaults.</param>
     /// <param name="cancellationToken">
-    /// Stops waiting for the operating system's root lookup (see <see cref="ITrustStore.TryAddSystemRoot"/>).
+    /// Stops the search for a chain, and waiting for the operating system's root lookup (see
+    /// <see cref="ITrustStore.TryAddSystemRoot"/>).
     /// </param>
     /// <returns>The analysis.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
@@ -86,9 +88,9 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
     /// supplied one: the certificate that does not issue any other supplied certificate, preferring non-CA certificates
     /// and earlier positions.
     /// </summary>
-    private static OsslCertificate GuessEndEntity(List<Supplied> unique)
+    private static OsslCertificate GuessEndEntity(List<Supplied> unique, IssuerSearch search)
     {
-        var bottom = unique.Where(s => !IssuesAnother(s.Certificate, unique)).ToList();
+        var bottom = unique.Where(s => !IssuesAnother(s.Certificate, unique, search)).ToList();
         return (bottom.FirstOrDefault(s => !s.Certificate.Info.IsCertificateAuthority)
                 ?? bottom.FirstOrDefault()
                 ?? unique[0]).Certificate;
@@ -98,11 +100,43 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
     /// Returns whether <paramref name="candidate"/> issued (and signed) another supplied certificate that is not
     /// self-signed.
     /// </summary>
-    private static bool IssuesAnother(OsslCertificate candidate, List<Supplied> unique) => unique.Any(other =>
+    private static bool IssuesAnother(OsslCertificate candidate, List<Supplied> unique, IssuerSearch search) => unique.Any(other =>
         !ReferenceEquals(other.Certificate, candidate) &&
         other.Certificate.IssuerNameEquals(candidate) &&
         !other.Certificate.Info.IsSelfSigned &&
-        other.Certificate.CheckIssuedBy(candidate).SignatureValid);
+        search.Check(other.Certificate, candidate).SignatureValid);
+
+    /// <summary>
+    /// What the searches of one analysis share, so that many certificates that all issue each other can't make it slow:
+    /// the issuer checks already made, and a limit on the certificates looked at.
+    /// </summary>
+    /// <param name="cancellationToken">Stops the searches.</param>
+    private sealed class IssuerSearch(CancellationToken cancellationToken)
+    {
+        private readonly Dictionary<(OsslCertificate Certificate, OsslCertificate Issuer), IssuerCheck> _checks = [];
+        private int _budget = MaxSearch;
+
+        /// <summary>Checks whether <paramref name="issuer"/> issued <paramref name="certificate"/>, once for each pair.</summary>
+        /// <exception cref="OperationCanceledException">The analysis was cancelled.</exception>
+        public IssuerCheck Check(OsslCertificate certificate, OsslCertificate issuer)
+        {
+            if (!_checks.TryGetValue((certificate, issuer), out var check))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _checks[(certificate, issuer)] = check = certificate.CheckIssuedBy(issuer);
+            }
+
+            return check;
+        }
+
+        /// <summary>Counts a certificate looked at; returns false when the analysis has reached its limit.</summary>
+        /// <exception cref="OperationCanceledException">The analysis was cancelled.</exception>
+        public bool TryStep()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return --_budget >= 0;
+        }
+    }
 
     /// <summary>How far a candidate issuer leads (see <see cref="ChooseIssuer"/>), worst first.</summary>
     private enum Reach
@@ -124,10 +158,25 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
         TrustedRoot,
     }
 
+    /// <summary>A way up from a candidate issuer, compared by what clients make of it: the greater one is better.</summary>
+    /// <param name="Reach">How far it leads.</param>
+    /// <param name="IsCurrent">Whether every certificate on it is within its validity period.</param>
+    /// <param name="IsDistrusted">Whether this computer explicitly distrusts a certificate on it.</param>
+    /// <param name="NotAfter">When the first certificate on it expires.</param>
+    private readonly record struct WayUp(Reach Reach, bool IsCurrent, bool IsDistrusted, DateTimeOffset NotAfter) : IComparable<WayUp>
+    {
+        /// <inheritdoc />
+        public int CompareTo(WayUp other) =>
+            (Reach, IsCurrent && !IsDistrusted, !IsDistrusted, NotAfter).CompareTo(
+                (other.Reach, other.IsCurrent && !other.IsDistrusted, !other.IsDistrusted, other.NotAfter));
+    }
+
     /// <summary>
-    /// Picks the issuer to follow among supplied certificates that all issued the current one: the first, in supplied
-    /// order, of those that lead (through the other supplied certificates, within their path length limits) to a root
-    /// this computer trusts, else to a root in Mozilla's list, else to any root. Before passing over a self-signed
+    /// Picks the issuer to follow among supplied certificates that all issued the current one: one that leads (through
+    /// the other supplied certificates, within their path length limits) to a root this computer trusts, else to a root
+    /// in Mozilla's list, else to any root. Of those, one whose way up is current and not explicitly distrusted (e.g. the
+    /// renewed version of an expired CA certificate), then the one valid longest, then the first in supplied order.
+    /// Before passing over a self-signed
     /// candidate for a cross-signed copy the operating system is asked whether it trusts it, like the walk does when it
     /// reaches a root, so trusted-first still holds.
     /// </summary>
@@ -140,12 +189,14 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
     /// <param name="below">
     /// The number of intermediate CA certificates (not self-issued) between the candidates and the end-entity.
     /// </param>
+    /// <param name="now">The evaluation time.</param>
+    /// <param name="search">The issuer checks and search limit of the analysis.</param>
     /// <param name="cancellationToken">Stops waiting for the operating system's root lookup.</param>
     /// <returns>The candidate to follow, with its check.</returns>
     private (OsslCertificate, IssuerCheck) ChooseIssuer(List<(OsslCertificate Certificate, IssuerCheck Check)> candidates, List<Supplied> unique,
-        HashSet<string> used, PublicRootList? publicRoots, int below, CancellationToken cancellationToken)
+        HashSet<string> used, PublicRootList? publicRoots, int below, DateTimeOffset now, IssuerSearch search, CancellationToken cancellationToken)
     {
-        var ranked = candidates.OrderByDescending(c => ReachOf(c.Certificate, unique, used, publicRoots, below)).ToList();
+        var ranked = candidates.OrderByDescending(c => BestWayUp(c.Certificate, unique, used, publicRoots, below, now, search)).ToList();
         if (!ranked[0].Certificate.Info.IsSelfSigned)
         {
             foreach (var root in ranked.Skip(1).Where(c => c.Certificate.Info.IsSelfSigned && !TrustStore.IsDistrusted(c.Certificate)))
@@ -175,30 +226,41 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
     /// The number of intermediate CA certificates (not self-issued) between <paramref name="start"/> and the
     /// end-entity.
     /// </param>
-    private Reach ReachOf(OsslCertificate start, List<Supplied> unique, HashSet<string> used, PublicRootList? publicRoots, int below)
+    /// <param name="now">The evaluation time.</param>
+    /// <param name="search">The issuer checks and search limit of the analysis.</param>
+    private WayUp BestWayUp(OsslCertificate start, List<Supplied> unique, HashSet<string> used, PublicRootList? publicRoots, int below,
+        DateTimeOffset now, IssuerSearch search)
     {
         var visited = new HashSet<string>(used, StringComparer.Ordinal);
-        var budget = MaxSearch;
         return From(start, below, 0);
 
+        // The way up that ends at a certificate.
+        WayUp EndAt(Reach reach, OsslCertificate last) => Through(last, new WayUp(reach, true, false, DateTimeOffset.MaxValue));
+
+        // A way up with the certificate below it added.
+        WayUp Through(OsslCertificate certificate, WayUp above) => new(above.Reach,
+            above.IsCurrent && certificate.Info.GetValidity(now) is not (ValidityState.Expired or ValidityState.NotYetValid),
+            above.IsDistrusted || TrustStore.IsDistrusted(certificate),
+            certificate.Info.NotAfter < above.NotAfter ? certificate.Info.NotAfter : above.NotAfter);
+
         // The best way up from current, depth issuer steps above start.
-        Reach From(OsslCertificate current, int below, int depth)
+        WayUp From(OsslCertificate current, int below, int depth)
         {
-            if (depth >= MaxDepth || --budget < 0)
+            if (depth >= MaxDepth || !search.TryStep())
             {
-                return Reach.Nowhere;
+                return EndAt(Reach.Nowhere, current);
             }
 
             if (TooLong(LimitsOf(current, publicRoots).Certificate, below))
             {
-                return Reach.BreaksLimit;
+                return EndAt(Reach.BreaksLimit, current);
             }
 
             if (current.Info.IsSelfSigned)
             {
-                return TrustStore.Contains(current) ? Reach.TrustedRoot
+                return EndAt(TrustStore.Contains(current) ? Reach.TrustedRoot
                     : publicRoots?.ContainsEquivalent(current) == true ? Reach.PublicRoot
-                    : Reach.UntrustedRoot;
+                    : Reach.UntrustedRoot, current);
             }
 
             if (!current.Info.IsSelfIssued)
@@ -209,36 +271,22 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
             // Trusted-first, like the walk: a trusted root that issued it ends the way up.
             if (TrustStore.FindIssuer(current) is { } anchor)
             {
-                return TooLong(anchor, below) ? Reach.BreaksLimit : Reach.TrustedRoot;
+                return Through(current, EndAt(TooLong(anchor, below) ? Reach.BreaksLimit : Reach.TrustedRoot, anchor));
             }
 
             var issuers = unique.Where(s => !visited.Contains(s.Certificate.Sha256Fingerprint) &&
-                                            current.IssuerNameEquals(s.Certificate) && current.CheckIssuedBy(s.Certificate).SignatureValid).ToList();
+                                            current.IssuerNameEquals(s.Certificate) && search.Check(current, s.Certificate).SignatureValid).ToList();
             if (issuers.Count == 0)
             {
-                return publicRoots?.FindIssuer(current) is not { } publicRoot ? Reach.Nowhere
-                    : TooLong(publicRoot, below) ? Reach.BreaksLimit
-                    : Reach.PublicRoot;
+                return publicRoots?.FindIssuer(current) is not { } publicRoot
+                    ? EndAt(Reach.Nowhere, current)
+                    : Through(current, EndAt(TooLong(publicRoot, below) ? Reach.BreaksLimit : Reach.PublicRoot, publicRoot));
             }
 
             visited.Add(current.Sha256Fingerprint);
-            var best = Reach.BreaksLimit;
-            foreach (var issuer in issuers)
-            {
-                var reach = From(issuer.Certificate, below, depth + 1);
-                if (reach > best)
-                {
-                    best = reach;
-                }
-
-                if (best == Reach.TrustedRoot)
-                {
-                    break;
-                }
-            }
-
+            var best = issuers.Select(issuer => From(issuer.Certificate, below, depth + 1)).Max();
             visited.Remove(current.Sha256Fingerprint);
-            return best;
+            return Through(current, best);
         }
     }
 
@@ -328,7 +376,9 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
     /// </summary>
     /// <param name="extra">The supplied certificate that is not part of the chain.</param>
     /// <param name="chains">The chain and the chains through each cross-signed path, end-entity first.</param>
-    private static PathLengthViolation? AlternateExceedsLimit(OsslCertificate extra, IEnumerable<IReadOnlyList<OsslCertificate>> chains)
+    /// <param name="search">The issuer checks of the analysis.</param>
+    private static PathLengthViolation? AlternateExceedsLimit(OsslCertificate extra, IEnumerable<IReadOnlyList<OsslCertificate>> chains,
+        IssuerSearch search)
     {
         if (extra.Info.IsSelfSigned || extra.Info.PathLength is not { } limit)
         {
@@ -340,7 +390,7 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
             var below = new List<CertificateInfo>();
             for (var i = 1; i < chain.Count; i++)
             {
-                if (chain[i].Info.Subject == extra.Info.Subject && below.Count > limit && chain[i - 1].CheckIssuedBy(extra).SignatureValid)
+                if (chain[i].Info.Subject == extra.Info.Subject && below.Count > limit && search.Check(chain[i - 1], extra).SignatureValid)
                 {
                     return new PathLengthViolation(i, extra.Info, limit, below.ToList());
                 }
@@ -384,10 +434,11 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
     /// </param>
     /// <param name="publicRoots">Mozilla's root list, or null.</param>
     /// <param name="now">The evaluation time.</param>
+    /// <param name="search">The issuer checks and search limit of the analysis.</param>
     /// <param name="cancellationToken">Stops waiting for the operating system's root lookup.</param>
     /// <returns>One path for each cross-signed copy, in chain order, with at most one marked as included.</returns>
     private List<AlternatePath> FindCrossSignedPaths(List<PathEntry> path, bool complete, List<Supplied> unique, HashSet<string> exclusive,
-        PublicRootList? publicRoots, DateTimeOffset now, CancellationToken cancellationToken)
+        PublicRootList? publicRoots, DateTimeOffset now, IssuerSearch search, CancellationToken cancellationToken)
     {
         // Each copy starts one path. The certificates above a copy may be shared by several paths (e.g. two versions of
         // a copy with the same issuer), but not one that starts a path, and a certificate above a copy doesn't start
@@ -436,14 +487,15 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
             }
         }
 
-        // The copy of the chain's root that is sent / exported: a usable one (current, within path length limits) that
-        // leads to a root clients trust. That is one in Mozilla's list, or one this computer trusts when the chain's
+        // The copy of the chain's root that is sent / exported: a usable one (current, within path length limits, nothing
+        // on it explicitly distrusted) that leads to a root clients trust. That is one in Mozilla's list, or one this computer trusts when the chain's
         // own root isn't in that list (e.g. a private CA). Older clients (e.g. OpenSSL 1.0.1) build the chain through a
         // copy they are sent, and fail if they can't use it.
         var chainRootInPublicList = path[^1].Certificate.Info.IsSelfSigned &&
                                     (path[^1].Source == CertificateSource.PublicRootList || publicRoots?.ContainsEquivalent(path[^1].Certificate) == true);
         var included = paths
             .Where(p => p.CopyOfRoot && p.NotCurrent is null && p.TooLong is null &&
+                        !p.Through.Any(TrustStore.IsDistrusted) &&
                         (p.RootInPublicList == true || (p.RootTrusted && !chainRootInPublicList)))
             .OrderByDescending(p => p.RootInPublicList == true)
             .ThenByDescending(p => p.RootTrusted)
@@ -458,7 +510,6 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
             var routes = new List<Route>();
             var trail = new List<Supplied> { copy };
             var onTrail = new HashSet<string>(StringComparer.Ordinal) { copy.Certificate.Sha256Fingerprint };
-            var budget = MaxSearch;
             Follow(copy.Certificate);
             return routes.Count > 0 ? routes : [new Route([copy], null, null, null, false)];
 
@@ -472,7 +523,7 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
             // Follows every way up from current, adding a route for each one that ends.
             void Follow(OsslCertificate current)
             {
-                if (--budget < 0)
+                if (!search.TryStep())
                 {
                     return;
                 }
@@ -504,7 +555,7 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
                 // chain.
                 var issuers = unique.Where(s => !onTrail.Contains(s.Certificate.Sha256Fingerprint) &&
                                                 (Available(s) || chainIndex.GetValueOrDefault(s.Certificate.Sha256Fingerprint, -1) > k) &&
-                                                current.IssuerNameEquals(s.Certificate) && current.CheckIssuedBy(s.Certificate).SignatureValid).ToList();
+                                                current.IssuerNameEquals(s.Certificate) && search.Check(current, s.Certificate).SignatureValid).ToList();
                 if (issuers.Count == 0)
                 {
                     routes.Add(publicRoots?.FindIssuer(current) is { } publicRoot
@@ -757,10 +808,11 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
 
     /// <summary>
     /// Adds the findings for one certificate of the chain: validity, signature algorithm, key size, CA flag and, for
-    /// the end-entity certificate, its names and usage.
+    /// the end-entity certificate, its names and usage. <paramref name="forServer"/> says whether the end-entity may be
+    /// used by a TLS server, which its intermediates then have to allow too.
     /// </summary>
     private static void CheckCertificate(OsslCertificate certificate, ChainRole role, int position, int chainLength,
-        DateTimeOffset now, int expiringSoonDays, List<Finding> list)
+        DateTimeOffset now, int expiringSoonDays, bool forServer, List<Finding> list)
     {
         var info = certificate.Info;
         var name = info.DisplayName;
@@ -799,10 +851,12 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
         if (!info.IsSelfSigned)
         {
             var signature = info.SignatureAlgorithm.ToLowerInvariant();
-            if (signature.Contains("md5") || signature.Contains("sha1"))
+            var named = signature.Contains("md5") || signature.Contains("sha1");
+            if (named || info.SignatureDigest is "MD5" or "SHA1")
             {
+                // An RSA-PSS algorithm name doesn't include the digest.
                 list.Add(new Finding(Severity.Error, FindingCode.WeakSignature, $"Weak signature algorithm: {name}",
-                    $"Signed with {info.SignatureAlgorithm}. SHA-1 and MD5 signatures are rejected by modern clients; reissue with SHA-256 or better.", fp));
+                    $"Signed with {info.SignatureAlgorithm}{(named ? string.Empty : $" and {info.SignatureDigest}")}. SHA-1 and MD5 signatures are rejected by modern clients; reissue with SHA-256 or better.", fp));
             }
         }
 
@@ -822,6 +876,13 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
         {
             list.Add(new Finding(Severity.Error, FindingCode.IssuerNotCa, $"Issuer is not a CA certificate: {name}",
                 $"'{name}' is used to issue another certificate but is not marked as a certificate authority (Basic Constraints CA:TRUE).", fp));
+        }
+
+        if (role == ChainRole.Intermediate && forServer && !info.AllowsServerAuthentication)
+        {
+            list.Add(new Finding(Severity.Error, FindingCode.IssuerCannotSign, $"Intermediate may not issue TLS server certificates: {name}",
+                $"The Extended Key Usage of '{name}' ({info.ExtendedKeyUsage}) does not include 'TLS Web Server Authentication', which also " +
+                "limits the certificates below it, so clients reject the chain for a TLS server. Use a certificate from a CA that may issue them.", fp));
         }
 
         if (role == ChainRole.EndEntity)

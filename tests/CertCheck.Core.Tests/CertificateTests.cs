@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using CertCheck.Core.Interop;
 using CertCheck.Core.Tests.Infrastructure;
 
 namespace CertCheck.Core.Tests;
@@ -160,6 +161,108 @@ public class CertificateTests
         using var ca = OsslCertificate.FromDer(created.RawData);
 
         Assert.Equal(OperatingSystem.IsWindows() ? null : int.MaxValue, ca.Info.PathLength);
+    }
+
+    /// <summary>
+    /// Creates a root whose signature OpenSSL can't check: MD4 is only in its legacy provider, as SHA-1 signatures are
+    /// disabled by the crypto policy of Fedora and RHEL. With <paramref name="otherKey"/>, the authority key identifier
+    /// is another key's.
+    /// </summary>
+    private static TestCert Md4Root(bool otherKey)
+    {
+        var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=CertCheck MD4 Root CA", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        var keyId = new X509SubjectKeyIdentifierExtension(request.PublicKey, false);
+        request.CertificateExtensions.Add(keyId);
+        request.CertificateExtensions.Add(otherKey
+            ? X509AuthorityKeyIdentifierExtension.CreateFromSubjectKeyIdentifier(new byte[20])
+            : X509AuthorityKeyIdentifierExtension.CreateFromSubjectKeyIdentifier(keyId));
+        return new TestCert(request.Create(request.SubjectName, new Md4LabelGenerator(key), TestPki.LongAgo, TestPki.FarFuture, [1, 2, 3]), key);
+    }
+
+    /// <summary>
+    /// Verifies that a root whose signature can't be checked because OpenSSL can't use its digest still counts as
+    /// self-signed when its key identifiers match, so it ends the chain as a root.
+    /// </summary>
+    [Fact]
+    public void SelfSignedRootWithAnUnusableDigest_IsARoot()
+    {
+        var root = Md4Root(otherKey: false);
+        var intermediate = TestPki.Intermediate(root, "CertCheck MD4 Issuing CA");
+        using var leaf = TestPki.Leaf(intermediate, "md4.example.test", rsa: false).ToOssl();
+        using var issuer = intermediate.ToOssl();
+        using var supplied = root.ToOssl();
+        using var trusting = new InMemoryTrustStore([root.ToOssl()], "Test trust store");
+        using var empty = InMemoryTrustStore.Empty;
+
+        Assert.True(supplied.Info.IsSelfSigned);
+        var trusted = new ChainAnalyzer(trusting).Analyze([leaf, issuer], null, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(trusted.IsTrusted);
+        Assert.Equal(ChainRole.Root, trusted.Chain[^1].Role);
+        Assert.Equal([intermediate.Sha256], trusted.IssuerCertificates(includeRoot: false).Select(c => c.Sha256Fingerprint));
+        Assert.DoesNotContain(trusted.Findings, f => f.Severity >= Severity.Warning);
+
+        // Not trusted because of it: without the root in the trust store, the chain is only complete.
+        var untrusted = new ChainAnalyzer(empty).Analyze([leaf, issuer, supplied], null, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(untrusted.IsComplete);
+        Assert.False(untrusted.IsTrusted);
+        Assert.False(untrusted.OpenSslVerified);
+    }
+
+    /// <summary>
+    /// Verifies that a self-issued certificate isn't self-signed when its signature doesn't verify, or can't be checked
+    /// and another key's identifier says who signed it.
+    /// </summary>
+    [Fact]
+    public void SelfIssuedCertificateSignedByAnotherKey_IsNotSelfSigned()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var otherKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=CertCheck Rollover CA", key, HashAlgorithmName.SHA256);
+        using var created = request.Create(request.SubjectName, X509SignatureGenerator.CreateForECDsa(otherKey), TestPki.LongAgo, TestPki.FarFuture, [1, 2, 3]);
+        using var mismatch = OsslCertificate.FromDer(created.RawData);
+        using var unchecked_ = Md4Root(otherKey: true).ToOssl();
+
+        Assert.True(mismatch.Info.IsSelfIssued);
+        Assert.False(mismatch.Info.IsSelfSigned);
+        Assert.True(unchecked_.Info.IsSelfIssued);
+        Assert.False(unchecked_.Info.IsSelfSigned);
+    }
+
+    /// <summary>
+    /// Verifies that a certificate block with encryption headers is refused without OpenSSL asking for a passphrase on
+    /// the console.
+    /// </summary>
+    [Fact]
+    public async Task EncryptedCertificateBlock_IsRefusedWithoutAPrompt()
+    {
+        var pem = Pki.Leaf.CertPem.Replace("-----BEGIN CERTIFICATE-----\n",
+            "-----BEGIN CERTIFICATE-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00112233445566778899AABBCCDDEEFF\n\n");
+
+        // A prompt waits for input that never comes.
+        var read = Task.Run(() => OsslCertificate.FromPem(pem), TestContext.Current.CancellationToken);
+        var exception = await Assert.ThrowsAsync<OpenSslException>(() => read.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+
+        // The empty passphrase was used; a prompt that fails without a terminal gives "problems getting password".
+        Assert.DoesNotContain(exception.OpenSslErrors, e => e.Contains("password", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Labels signatures md4WithRSAEncryption; what they are made of doesn't matter, as nothing can check them.</summary>
+    /// <param name="key">The signing key.</param>
+    private sealed class Md4LabelGenerator(RSA key) : X509SignatureGenerator
+    {
+        private readonly X509SignatureGenerator _rsa = CreateForRSA(key, RSASignaturePadding.Pkcs1);
+
+        /// <inheritdoc />
+        public override byte[] GetSignatureAlgorithmIdentifier(HashAlgorithmName hashAlgorithm) =>
+            [0x30, 0x0D, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x03, 0x05, 0x00];
+
+        /// <inheritdoc />
+        public override byte[] SignData(byte[] data, HashAlgorithmName hashAlgorithm) => _rsa.SignData(data, HashAlgorithmName.SHA256);
+
+        /// <inheritdoc />
+        protected override PublicKey BuildPublicKey() => _rsa.PublicKey;
     }
 
     /// <summary>

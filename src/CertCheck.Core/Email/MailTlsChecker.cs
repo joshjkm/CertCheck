@@ -245,6 +245,15 @@ public sealed class MailTlsChecker(TlsScanner scanner, int port = 25, MailServic
             yield break;
         }
 
+        // TLSA records make TLS mandatory (RFC 7672 §2.2), so these failures hold the mail like a missing STARTTLS does.
+        if (outcome.Failure?.Kind is TlsFailureKind.StartTlsRefused or TlsFailureKind.HandshakeFailed)
+        {
+            var what = outcome.Failure.Kind == TlsFailureKind.StartTlsRefused ? "STARTTLS fails" : "The TLS handshake fails";
+            yield return new Finding(Severity.Error, FindingCode.DaneStartTlsMissing, $"{what} on {host}, but its TLSA records require TLS",
+                $"{dane.TlsaName} has TLSA records, so senders that use DANE (such as Postfix and Exchange Online) only deliver over TLS with a matching certificate; while TLS fails for them too, they hold the mail. Fix TLS on the mail server, or remove the TLSA records.");
+            yield break;
+        }
+
         switch (match?.Result)
         {
             case TlsaMatch.Match:

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography.X509Certificates;
 using CertCheck.Core.Tests.Infrastructure;
 
 namespace CertCheck.Core.Tests;
@@ -285,6 +286,26 @@ public class TrustStoreTests
         Assert.DoesNotContain(analysis.Findings, f => f.Code == FindingCode.RootTrusted);
     }
 
+    /// <summary>
+    /// Verifies that a version of an intermediate this computer explicitly distrusts is passed over for one it doesn't,
+    /// even one that expires earlier.
+    /// </summary>
+    [Fact]
+    public void ChainAnalyzer_PrefersAVersionOfTheIssuerThatIsNotDistrusted()
+    {
+        var other = TestPki.Intermediate(Pki.Root, "CertCheck Test Issuing CA", reuseKey: Pki.Intermediate.Key, notAfter: DateTimeOffset.UtcNow.AddDays(900));
+        using var store = new SystemTrustStore([Pki.Root.ToOssl()], [Pki.Intermediate.Sha256], "Test system store", null);
+        using var leaf = Pki.Leaf.ToOssl();
+        using var distrusted = Pki.Intermediate.ToOssl();
+        using var issuer = other.ToOssl();
+
+        var analysis = new ChainAnalyzer(store).Analyze([leaf, distrusted, issuer], null, cancellationToken: Ct);
+
+        Assert.True(analysis.IsTrusted);
+        Assert.Equal(other.Sha256, analysis.Chain[1].Certificate.Sha256Fingerprint);
+        Assert.DoesNotContain(analysis.Findings, f => f.Code == FindingCode.CertificateDistrusted);
+    }
+
     /// <summary>Verifies that a distrusted certificate is reported when the chain is incomplete too.</summary>
     [Fact]
     public void ChainAnalyzer_DistrustedLeafWithMissingIntermediate_IsReported()
@@ -462,6 +483,80 @@ public class TrustStoreTests
     }
 
     /// <summary>
+    /// Verifies that Windows' answer on TLS servers agrees with the purposes listed for each root in the store: roots for
+    /// code signing or time stamping only aren't trusted for them, and no other root is refused.
+    /// </summary>
+    [Fact]
+    public void WindowsRootUpdate_TellsRootsForOtherPurposesFromServerRoots()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("The Windows chain engine is only available on Windows.");
+            return;
+        }
+
+        var update = new WindowsRootUpdate();
+        using var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
+        store.Open(OpenFlags.ReadOnly);
+        var refused = 0;
+        foreach (var root in store.Certificates)
+        {
+            using var ossl = OsslCertificate.FromDer(root.RawData);
+            var purposes = ServerPurpose(root);
+            Assert.True(purposes == update.AllowsServerAuthentication(ossl), $"{root.Subject}: {purposes}");
+            refused += purposes ? 0 : 1;
+        }
+
+        // Every Windows installation has roots for time stamping only.
+        Assert.NotEqual(0, refused);
+
+        // Both the root's own EKU and the store's list of purposes for it (CERT_ENHKEY_USAGE_PROP_ID) allow TLS servers,
+        // where there is one.
+        static bool ServerPurpose(X509Certificate2 root)
+        {
+            if (root.Extensions.OfType<X509EnhancedKeyUsageExtension>().Any(e => e.EnhancedKeyUsages["1.3.6.1.5.5.7.3.1"] is null))
+            {
+                return false;
+            }
+
+            uint size = 0;
+            if (!CertGetCertificateContextProperty(root.Handle, 9, null, ref size))
+            {
+                return true;
+            }
+
+            var usage = new byte[size];
+            return CertGetCertificateContextProperty(root.Handle, 9, usage, ref size) &&
+                   usage.AsSpan().IndexOf((ReadOnlySpan<byte>)[0x06, 0x08, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01]) >= 0;
+        }
+    }
+
+    [DllImport("crypt32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CertGetCertificateContextProperty(nint context, uint property, byte[]? data, ref uint size);
+
+    /// <summary>
+    /// Verifies that a root this computer trusts for other purposes only doesn't make a server certificate trusted, but
+    /// still anchors a certificate that isn't for a TLS server.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ChainAnalyzer_RootNotTrustedForServers_IsAnErrorForAServerCertificate(bool serverAuth)
+    {
+        using var store = new SystemTrustStore([Pki.Root.ToOssl()], [], "Test system store", new FakeRootSource(null) { AllowsServers = false });
+        using var leaf = TestPki.Leaf(Pki.Intermediate, "purpose.example.test", rsa: false, serverAuth: serverAuth).ToOssl();
+        using var issuer = Pki.Intermediate.ToOssl();
+
+        var analysis = new ChainAnalyzer(store).Analyze([leaf, issuer], null, cancellationToken: Ct);
+
+        Assert.True(analysis.IsComplete);
+        Assert.Equal(!serverAuth, analysis.IsTrusted);
+        Assert.Equal(serverAuth, analysis.Findings.Any(f => f is { Code: FindingCode.RootNotTrusted, Severity: Severity.Error }));
+        Assert.Equal(!serverAuth, analysis.Findings.Any(f => f.Code == FindingCode.RootTrusted));
+    }
+
+    /// <summary>
     /// An <see cref="IOnDemandRootSource"/> that answers from fixed roots and records each certificate asked about.
     /// </summary>
     /// <param name="root">The root returned for any certificate without a specific answer, or null for none.</param>
@@ -475,6 +570,12 @@ public class TrustStoreTests
 
         /// <summary>Gets the fingerprints of the certificates the store asked about, in order.</summary>
         public List<string> Queried { get; } = [];
+
+        /// <summary>Gets a value indicating whether the roots are trusted for TLS servers.</summary>
+        public bool AllowsServers { get; init; } = true;
+
+        /// <inheritdoc />
+        public bool AllowsServerAuthentication(OsslCertificate root) => AllowsServers;
 
         /// <inheritdoc />
         public byte[]? FindTrustedRoot(OsslCertificate certificate)

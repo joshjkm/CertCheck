@@ -1,4 +1,6 @@
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using CertCheck.Core.Certificates;
 using CertCheck.Core.Pfx;
@@ -122,13 +124,28 @@ public sealed class InMemorySettingsStore(AppSettings? settings = null) : ISetti
 /// that file is newer and the portable one still cannot be written. Settings found only there
 /// (from earlier versions) are imported and written to the portable file on the next save. A macOS app bundle is never
 /// written to; see <see cref="StorageLocations"/>.
+/// <para>
+/// Several running copies can share a file: saving changes only the settings this copy changed. A value that can't be
+/// read (e.g. from a later version) gets its default and stays in the file until it is changed here; a file that isn't
+/// valid JSON is kept as a <see cref="BackupSuffix"/> file before it is replaced.
+/// </para>
 /// </summary>
 public sealed class JsonSettingsStore : ISettingsStore
 {
     /// <summary>The name of the portable settings file next to the executable.</summary>
     public const string FileName = "CertCheck.settings.json";
 
+    /// <summary>The suffix of the backup of an unreadable settings file.</summary>
+    public const string BackupSuffix = ".bad";
+
     private readonly string? _fallbackPath;
+    /// <summary>
+    /// The settings files that were there at the start but weren't used, because they are unreadable or out of date: the
+    /// first save replaces them rather than adding to them.
+    /// </summary>
+    private readonly List<string> _unused;
+    /// <summary>The settings as last loaded or saved, to tell which ones this copy changed.</summary>
+    private JsonObject _saved;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="JsonSettingsStore"/> class at
@@ -157,7 +174,10 @@ public sealed class JsonSettingsStore : ISettingsStore
         string?[] sources = fallbackPath is not null && IsSuperseded(path, fallbackPath)
             ? [fallbackPath, path, .. (importPaths ?? [])]
             : [path, .. (importPaths ?? []), fallbackPath];
-        Settings = sources.OfType<string>().Select(Load).FirstOrDefault(settings => settings is not null) ?? new AppSettings();
+        var (source, loaded) = sources.OfType<string>().Select(p => (Path: p, Settings: Load(p))).FirstOrDefault(s => s.Settings is not null);
+        Settings = loaded ?? new AppSettings();
+        _saved = ToJson(Settings);
+        _unused = new[] { path, fallbackPath }.OfType<string>().Where(p => p != source && File.Exists(p)).ToList();
     }
 
     /// <inheritdoc />
@@ -169,23 +189,34 @@ public sealed class JsonSettingsStore : ISettingsStore
     public string Location { get; private set; }
 
     /// <summary>
-    /// Saves the settings to <see cref="Location"/>, or to the fallback path when that cannot be written, which then
+    /// Saves the settings changed since they were loaded or last saved to <see cref="Location"/>, or to the fallback path when that cannot be written, which then
     /// becomes the <see cref="Location"/>. I/O and access errors are ignored.
     /// </summary>
     public void Save()
     {
-        var json = JsonSerializer.Serialize(Settings, SettingsJsonContext.Default.AppSettings);
-        if (TryWrite(Location, json))
+        var current = ToJson(Settings);
+        if (!TryWrite(Location, current))
         {
-            return;
-        }
+            // Preferences are a convenience; never fail the app because they cannot be written.
+            if (_fallbackPath is null || _fallbackPath == Location || !TryWrite(_fallbackPath, current))
+            {
+                return;
+            }
 
-        // Preferences are a convenience; never fail the app because they cannot be written.
-        if (_fallbackPath is not null && _fallbackPath != Location && TryWrite(_fallbackPath, json))
-        {
             Location = _fallbackPath;
         }
+
+        _saved = current;
     }
+
+    /// <summary>Returns the settings as JSON.</summary>
+    private static JsonObject ToJson(AppSettings settings) =>
+        JsonSerializer.SerializeToNode(settings, SettingsJsonContext.Default.AppSettings)!.AsObject();
+
+    /// <summary>
+    /// Returns the path to write a new version of a file to before it replaces the file; different for each running copy.
+    /// </summary>
+    private static string TemporaryPath(string path) => $"{path}.{Environment.ProcessId}.tmp";
 
     /// <summary>
     /// Returns whether the settings at <paramref name="path"/> are out of date because later ones could only be saved at
@@ -219,7 +250,7 @@ public sealed class JsonSettingsStore : ISettingsStore
                 using var existing = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
             }
 
-            using var temporary = new FileStream(path + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+            using var temporary = new FileStream(TemporaryPath(path), FileMode.Create, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -229,19 +260,38 @@ public sealed class JsonSettingsStore : ISettingsStore
     }
 
     /// <summary>
-    /// Writes <paramref name="json"/> to <paramref name="path"/>, creating the folder if needed, and returns false when
-    /// the file cannot be written.
+    /// Writes the settings changed since <see cref="_saved"/> to <paramref name="path"/>, keeping the others in the file
+    /// (another running copy may have changed them), or all settings when there is no usable file. Creates the folder if
+    /// needed, and returns false when the file cannot be written.
     /// </summary>
-    private static bool TryWrite(string path, string json)
+    private bool TryWrite(string path, JsonObject current)
     {
-        var temporary = path + ".tmp";
+        var temporary = TemporaryPath(path);
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var settings = current;
+            if (File.Exists(path))
+            {
+                var existing = Parse(ReadText(path));
+                if (existing is null)
+                {
+                    File.Copy(path, path + BackupSuffix, overwrite: true);
+                }
+                else if (!_unused.Contains(path))
+                {
+                    settings = existing;
+                    foreach (var (name, value) in current.Where(p => !JsonNode.DeepEquals(p.Value, _saved[p.Key])))
+                    {
+                        settings[name] = value?.DeepClone();
+                    }
+                }
+            }
 
             // Write then rename, so an interrupted save never leaves a truncated settings file.
-            File.WriteAllText(temporary, json);
+            File.WriteAllText(temporary, settings.ToJsonString(SettingsJsonContext.Default.Options));
             File.Move(temporary, path, overwrite: true);
+            _unused.Remove(path);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -260,16 +310,46 @@ public sealed class JsonSettingsStore : ISettingsStore
     }
 
     /// <summary>
+    /// Reads a settings file without keeping another running copy from replacing it.
+    /// </summary>
+    private static string ReadText(string path)
+    {
+        using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete), Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
+    /// <summary>Parses a settings file, or returns null when it isn't a JSON object.</summary>
+    private static JsonObject? Parse(string json)
+    {
+        try
+        {
+            return JsonNode.Parse(json, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false }) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Reads the settings saved at <paramref name="path"/>, or returns null when the file is missing, unreadable or
-    /// corrupt.
+    /// corrupt. A setting whose value can't be read gets its default.
     /// </summary>
     private static AppSettings? Load(string path)
     {
         try
         {
-            if (File.Exists(path))
+            var json = File.Exists(path) ? Parse(ReadText(path)) : null;
+            while (json is not null)
             {
-                return JsonSerializer.Deserialize(File.ReadAllText(path), SettingsJsonContext.Default.AppSettings);
+                try
+                {
+                    return json.Deserialize(SettingsJsonContext.Default.AppSettings);
+                }
+                catch (JsonException ex) when (ex.Path?.Split('.', '[') is [_, var name, ..] && json.Remove(name))
+                {
+                    // Read again without the setting at fault (the path is e.g. "$.KeyAlgorithm" or "$.Window.Width").
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)

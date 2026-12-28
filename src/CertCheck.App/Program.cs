@@ -1,4 +1,5 @@
 using Avalonia;
+using CertCheck.App.Services;
 
 namespace CertCheck.App;
 
@@ -8,7 +9,11 @@ internal static class Program
     /// <summary>Starts the app with the classic desktop lifetime and runs it until it shuts down.</summary>
     /// <param name="args">The command-line arguments.</param>
     [STAThread]
-    public static void Main(string[] args) => BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+    public static void Main(string[] args)
+    {
+        NativeFontLibraries.Prepare();
+        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+    }
 
     /// <summary>
     /// Configures the Avalonia app: platform detection, the Inter font and logging to trace output. The Avalonia

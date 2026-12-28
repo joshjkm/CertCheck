@@ -231,11 +231,19 @@ public static class DnsLookup
     }
 
     /// <summary>
-    /// Compares the answers of two servers record type by record type, ignoring TTLs; nothing is reported when no type
-    /// got a response from both.
+    /// Compares the answers of two servers record type by record type, ignoring TTLs, and reports the types the other
+    /// server didn't answer.
     /// </summary>
     private static IEnumerable<Finding> Compare(IReadOnlyList<DnsResponse> primary, IReadOnlyList<DnsResponse> other, string primaryServer, string otherServer)
     {
+        var unanswered = other.Where(r => !r.Responded).ToList();
+        if (unanswered.Count > 0)
+        {
+            var types = unanswered.Count == other.Count ? string.Empty : $" for {string.Join(", ", unanswered.Select(r => DnsNames.TypeName(r.QueryType)))}";
+            yield return new Finding(Severity.Warning, FindingCode.DnsNoResponse, $"No answer from {otherServer}{types}",
+                $"{unanswered[0].Error}. These answers could not be compared.");
+        }
+
         var differences = new List<string>();
         for (var i = 0; i < primary.Count && i < other.Count; i++)
         {
@@ -255,8 +263,8 @@ public static class DnsLookup
 
             var setA = AnswerSet(a);
             var setB = AnswerSet(b);
-            var onlyA = setA.Except(setB, StringComparer.OrdinalIgnoreCase).ToList();
-            var onlyB = setB.Except(setA, StringComparer.OrdinalIgnoreCase).ToList();
+            var onlyA = setA.Where(r => !setB.ContainsKey(r.Key)).Select(r => r.Value).ToList();
+            var onlyB = setB.Where(r => !setA.ContainsKey(r.Key)).Select(r => r.Value).ToList();
             if (onlyA.Count > 0 || onlyB.Count > 0)
             {
                 var parts = new List<string>();
@@ -282,7 +290,7 @@ public static class DnsLookup
 
         yield return differences.Count == 0
             ? new Finding(Severity.Ok, FindingCode.DnsAnswersMatch, $"Same answers as {otherServer}",
-                $"Every record set matches what {otherServer} returns (TTLs are ignored).")
+                $"Every record set {(comparable == primary.Count ? string.Empty : "both servers returned ")}matches what {otherServer} returns (TTLs are ignored).")
             : new Finding(Severity.Warning, FindingCode.DnsAnswersDiffer, $"Different answers from {otherServer}",
                 string.Join("\n", differences) + "\nThis is expected while a change is propagating (until the old TTL expires), with " +
                 "geo / load-balanced DNS, or when the servers host different copies of the zone.");
@@ -290,12 +298,15 @@ public static class DnsLookup
 
     /// <summary>
     /// Returns the answer records of the requested type and any CNAME records (all answers for ANY), as text without
-    /// TTLs.
+    /// TTLs, keyed by the text to compare. Host names are compared ignoring case; other data isn't, because e.g. the
+    /// base64 keys in TXT (DKIM) and DNSKEY records are case-sensitive.
     /// </summary>
-    private static HashSet<string> AnswerSet(DnsResponse response) =>
+    private static Dictionary<string, string> AnswerSet(DnsResponse response) =>
         response.Answers.Where(r => response.QueryType == DnsRecordType.ANY || r.Type == response.QueryType || r.Type == DnsRecordType.CNAME)
-            .Select(r => $"{r.TypeName} {r.Data}")
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .Select(r => (Text: $"{r.TypeName} {r.Data}", IsHostName: r.Type is DnsRecordType.CNAME or DnsRecordType.NS or DnsRecordType.PTR
+                or DnsRecordType.MX or DnsRecordType.SRV or DnsRecordType.SOA))
+            .DistinctBy(r => r.IsHostName ? r.Text.ToLowerInvariant() : r.Text, StringComparer.Ordinal)
+            .ToDictionary(r => r.IsHostName ? r.Text.ToLowerInvariant() : r.Text, r => r.Text, StringComparer.Ordinal);
 
     /// <summary>Formats the result as dig-like text, for copying into a ticket or e-mail.</summary>
     /// <param name="result">The lookup result.</param>

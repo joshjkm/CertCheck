@@ -384,8 +384,8 @@ public sealed partial class DnssecViewModel : ViewModelBase
     {
         if (_result is not null)
         {
-            await _platform.CopyTextAsync(DnssecReport.ToText(_result));
-            Status = "The report was copied to the clipboard.";
+            Status = await _platform.TryCopyTextAsync(DnssecReport.ToText(_result),
+                "The report was copied to the clipboard.");
         }
     }
 }

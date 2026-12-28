@@ -13,7 +13,7 @@
     <Border Grid.Row="1" Classes="card" Margin="0,0,8,14">
       <StackPanel Spacing="12">
         <Grid ColumnDefinitions="*,Auto">
-          <TextBox Classes="big" Text="{Binding Url}" PlaceholderText="http://example.com/old-page   ·   example.com (http:// is assumed)">
+          <TextBox Classes="big" Text="{Binding Url}" AutomationProperties.Name="URL to check" PlaceholderText="http://example.com/old-page   ·   example.com (http:// is assumed)">
             <TextBox.InnerLeftContent>
               <PathIcon Data="{StaticResource IconRedirect}" Width="18" Height="18" Margin="12,0,0,0"
                         Foreground="{DynamicResource TextMutedBrush}" />
@@ -36,12 +36,12 @@
         <Grid ColumnDefinitions="2*,14,3*,14,2*">
           <StackPanel>
             <TextBlock Classes="label" Text="Connect to (optional)" />
-            <TextBox Text="{Binding ConnectTo}" PlaceholderText="IP address or host name"
+            <TextBox Text="{Binding ConnectTo}" AutomationProperties.Name="Connect to (optional)" PlaceholderText="IP address or host name"
                      ToolTip.Tip="Send requests for the URL's host to this server instead of the address in DNS, e.g. a new web server before DNS is changed. The Host header and certificate check still use the URL's host name. Other hosts in the chain are resolved normally." />
           </StackPanel>
           <StackPanel Grid.Column="2">
             <TextBlock Classes="label" Text="Expected final URL (optional)" />
-            <TextBox Text="{Binding ExpectedUrl}" PlaceholderText="https://www.example.com/new-page"
+            <TextBox Text="{Binding ExpectedUrl}" AutomationProperties.Name="Expected final URL (optional)" PlaceholderText="https://www.example.com/new-page"
                      ToolTip.Tip="Where the redirects should end. Without a scheme (www.example.com/page), only the host and path are compared." />
           </StackPanel>
           <StackPanel Grid.Column="4">

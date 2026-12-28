@@ -105,6 +105,7 @@ public sealed class DkimAnalyzer(IDnsResolver resolver)
         var details = new List<ReportRow>();
         var found = 0;
         var usable = 0;
+        var failed = new List<(string Selector, DnsResponse Response)>();
         foreach (var (selector, name, response) in results)
         {
             if (response is null)
@@ -118,6 +119,10 @@ public sealed class DkimAnalyzer(IDnsResolver resolver)
                 if (specified)
                 {
                     findings.Add(new Finding(Severity.Warning, FindingCode.EmailLookupFailed, $"Could not look up DKIM selector \"{selector}\"", response.Describe()));
+                }
+                else
+                {
+                    failed.Add((selector, response));
                 }
 
                 continue;
@@ -166,7 +171,15 @@ public sealed class DkimAnalyzer(IDnsResolver resolver)
             }
         }
 
-        if (found == 0 && !specified)
+        if (failed.Count > 0)
+        {
+            // One finding for all of them; when no key was found, it may be one of these that has it.
+            findings.Add(new Finding(found == 0 ? Severity.Warning : Severity.Info, FindingCode.EmailLookupFailed,
+                failed.Count == toCheck.Count ? "Could not look up the common DKIM selectors" : $"Could not look up {failed.Count} of the {toCheck.Count} common DKIM selectors",
+                $"{failed[0].Response.Describe()}. Whether these have a key isn't known: {EmailChecker.NameSome(failed.Select(f => f.Selector).ToList())}."));
+        }
+
+        if (found == 0 && !specified && failed.Count < toCheck.Count)
         {
             var hint = mailProvider switch
             {
@@ -175,13 +188,13 @@ public sealed class DkimAnalyzer(IDnsResolver resolver)
                 _ => string.Empty,
             };
             findings.Add(new Finding(Severity.Info, FindingCode.DkimNoneDiscovered, "No DKIM key found at the common selectors",
-                $"DKIM selectors can't be listed from DNS, so only {CommonSelectors.Count} common names were tried. Find the s= value in the DKIM-Signature " +
+                $"DKIM selectors can't be listed from DNS, so only {toCheck.Count - failed.Count} common names were tried. Find the s= value in the DKIM-Signature " +
                 $"header of a message sent from this domain and enter it as a selector.{hint}"));
         }
 
         return section with
         {
-            Summary = found == 0 ? (specified ? "Not found" : "None found")
+            Summary = found == 0 ? (specified ? "Not found" : failed.Count == toCheck.Count ? "Lookup failed" : "None found")
                 : usable == 0 ? "No usable key"
                 : usable == 1 ? "1 key" : $"{usable} keys",
             Records = records,
@@ -220,12 +233,19 @@ public sealed class DkimAnalyzer(IDnsResolver resolver)
             findings.Add(new Finding(Severity.Warning, FindingCode.DkimInvalid, $"{selector}: invalid part \"{Truncate(part)}\"", "DKIM records are tag=value pairs separated by semicolons."));
         }
 
+        if (tags.GroupBy(t => t.Key).FirstOrDefault(g => g.Count() > 1) is { } repeated)
+        {
+            findings.Add(new Finding(Severity.Error, FindingCode.DkimInvalid, $"{selector}: {repeated.Key}= appears more than once",
+                "A tag may appear only once; with a repeated one, the whole record is invalid (RFC 6376 §3.2). Remove the extra one."));
+            ignored = $"{repeated.Key}= repeated";
+        }
+
         var version = tags.Get("v");
         if (version is not null && (version != "DKIM1" || tags[0].Key != "v"))
         {
             findings.Add(new Finding(Severity.Error, FindingCode.DkimInvalid, $"{selector}: v= must be \"DKIM1\" and come first",
                 "Receivers ignore a key record whose version tag is wrong or not first."));
-            ignored = version != "DKIM1" ? $"v={version}" : "v= not first";
+            ignored ??= version != "DKIM1" ? $"v={version}" : "v= not first";
         }
 
         var flags = (tags.Get("t") ?? string.Empty).Split(':', StringSplitOptions.TrimEntries);
@@ -246,8 +266,9 @@ public sealed class DkimAnalyzer(IDnsResolver resolver)
         var hashes = tags.Get("h");
         if (hashes is not null && !hashes.Split(':', StringSplitOptions.TrimEntries).Contains("sha256", StringComparer.OrdinalIgnoreCase))
         {
-            findings.Add(new Finding(Severity.Warning, FindingCode.DkimWeakKey, $"{selector}: only SHA-1 allowed (h={hashes})",
-                "RFC 8301 forbids rsa-sha1 signatures. Allow sha256 (or remove h=)."));
+            findings.Add(new Finding(Severity.Error, FindingCode.DkimWeakKey, $"{selector}: SHA-256 not allowed (h={hashes})",
+                "No signature can pass with this key: receivers accept only the hashes h= lists, and RFC 8301 forbids SHA-1. Allow sha256 (or remove h=)."));
+            ignored ??= $"h={hashes}";
         }
 
         var p = tags.Get("p");

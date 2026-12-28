@@ -35,7 +35,7 @@ public enum RevocationMethod
     /// <summary>CRL downloaded from the certificate's CRL distribution point.</summary>
     Crl,
 
-    /// <summary>Delta CRL from the certificate's "Freshest CRL" extension.</summary>
+    /// <summary>Delta CRL from the "Freshest CRL" extension of the certificate or of its CRL.</summary>
     DeltaCrl,
 }
 
@@ -60,6 +60,9 @@ public sealed record RevocationAttempt(RevocationMethod Method, string Source, R
 
     /// <summary>Gets the CRL Number extension's value, used to match a delta CRL to the CRL it updates.</summary>
     internal BigInteger? CrlNumber { get; init; }
+
+    /// <summary>Gets the CRL's own Freshest CRL distribution points: where its delta CRL is published.</summary>
+    internal IReadOnlyList<CrlScope.Point> FreshestCrl { get; init; } = [];
 
     /// <summary>Gets a value indicating whether the attempt gave a trustworthy answer: Good or Revoked.</summary>
     public bool IsDefinitive => Status is RevocationStatus.Good or RevocationStatus.Revoked;

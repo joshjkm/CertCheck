@@ -22,12 +22,12 @@
               </Grid>
               <StackPanel>
                 <TextBlock Classes="label" Text="Common name (primary host name)" />
-                <TextBox Text="{Binding CommonName}" PlaceholderText="www.example.com" />
+                <TextBox Text="{Binding CommonName}" AutomationProperties.Name="Common name (primary host name)" PlaceholderText="www.example.com" />
               </StackPanel>
               <StackPanel>
                 <TextBlock Classes="label" Text="Additional names (Subject Alternative Names)" />
                 <TextBox Height="104" AcceptsReturn="True" TextWrapping="NoWrap" VerticalContentAlignment="Top"
-                         Text="{Binding SubjectAlternativeNames}"
+                         Text="{Binding SubjectAlternativeNames}" AutomationProperties.Name="Additional names (Subject Alternative Names)"
                          PlaceholderText="example.com&#10;api.example.com&#10;*.apps.example.com&#10;10.20.30.40" />
                 <TextBlock Classes="muted" Margin="0,5,0,0"
                            Text="One per line (commas or spaces also work). Wildcards like *.example.com and IP addresses are allowed." />
@@ -66,27 +66,27 @@
               <Grid ColumnDefinitions="*,14,*" RowDefinitions="Auto,12,Auto,12,Auto">
                 <StackPanel>
                   <TextBlock Classes="label" Text="Organization (O)" />
-                  <TextBox Text="{Binding Organization}" PlaceholderText="My Organization Example" />
+                  <TextBox Text="{Binding Organization}" AutomationProperties.Name="Organization (O)" PlaceholderText="My Organization Example" />
                 </StackPanel>
                 <StackPanel Grid.Column="2">
                   <TextBlock Classes="label" Text="Department (OU)" />
-                  <TextBox Text="{Binding OrganizationalUnit}" PlaceholderText="Information Technology" />
+                  <TextBox Text="{Binding OrganizationalUnit}" AutomationProperties.Name="Department (OU)" PlaceholderText="Information Technology" />
                 </StackPanel>
                 <StackPanel Grid.Row="2">
                   <TextBlock Classes="label" Text="City / locality (L)" />
-                  <TextBox Text="{Binding Locality}" PlaceholderText="San Francisco" />
+                  <TextBox Text="{Binding Locality}" AutomationProperties.Name="City / locality (L)" PlaceholderText="San Francisco" />
                 </StackPanel>
                 <StackPanel Grid.Row="2" Grid.Column="2">
                   <TextBlock Classes="label" Text="State / province (ST)" />
-                  <TextBox Text="{Binding State}" PlaceholderText="California" />
+                  <TextBox Text="{Binding State}" AutomationProperties.Name="State / province (ST)" PlaceholderText="California" />
                 </StackPanel>
                 <StackPanel Grid.Row="4">
                   <TextBlock Classes="label" Text="Country (C, two letters)" />
-                  <TextBox Text="{Binding Country}" PlaceholderText="US" MaxLength="2" />
+                  <TextBox Text="{Binding Country}" AutomationProperties.Name="Country (C, two letters)" PlaceholderText="US" MaxLength="2" />
                 </StackPanel>
                 <StackPanel Grid.Row="4" Grid.Column="2">
                   <TextBlock Classes="label" Text="Contact e-mail" />
-                  <TextBox Text="{Binding Email}" PlaceholderText="Optional" />
+                  <TextBox Text="{Binding Email}" AutomationProperties.Name="Contact e-mail" PlaceholderText="Optional" />
                 </StackPanel>
               </Grid>
             </StackPanel>
@@ -98,7 +98,7 @@
                 <Border Classes="stepBadge" Margin="0,1,10,0"><TextBlock Classes="step" Text="3" /></Border>
                 <TextBlock Grid.Column="1" Classes="h2" Text="Private key" VerticalAlignment="Center" />
               </Grid>
-              <ListBox x:Name="KeyTypeList" ItemsSource="{Binding KeyTypes}" SelectedItem="{Binding SelectedKeyType}"
+              <ListBox x:Name="KeyTypeList" AutomationProperties.Name="Key type" ItemsSource="{Binding KeyTypes}" SelectedItem="{Binding SelectedKeyType}"
                        ItemTemplate="{StaticResource ChoiceTemplate}" Background="Transparent">
                 <ListBox.ItemsPanel>
                   <ItemsPanelTemplate>
@@ -128,11 +128,11 @@
               <Grid ColumnDefinitions="*,14,*" IsVisible="{Binding EncryptKey}">
                 <StackPanel>
                   <TextBlock Classes="label" Text="Passphrase" />
-                  <TextBox PasswordChar="●" Text="{Binding KeyPassphrase}" />
+                  <TextBox PasswordChar="●" Text="{Binding KeyPassphrase}" AutomationProperties.Name="Passphrase" />
                 </StackPanel>
                 <StackPanel Grid.Column="2">
                   <TextBlock Classes="label" Text="Confirm passphrase" />
-                  <TextBox PasswordChar="●" Text="{Binding KeyPassphraseConfirm}" />
+                  <TextBox PasswordChar="●" Text="{Binding KeyPassphraseConfirm}" AutomationProperties.Name="Confirm passphrase" />
                 </StackPanel>
               </Grid>
             </StackPanel>
@@ -145,7 +145,7 @@
                 <TextBlock Grid.Column="1" Classes="h2" Text="Save to" VerticalAlignment="Center" />
               </Grid>
               <Grid ColumnDefinitions="*,Auto">
-                <TextBox Text="{Binding OutputFolder}" />
+                <TextBox Text="{Binding OutputFolder}" AutomationProperties.Name="Save to folder" />
                 <Button Grid.Column="1" Margin="8,0,0,0" Command="{Binding BrowseFolderCommand}" Content="Browse…" />
               </Grid>
               <Border Classes="inset" Padding="12,10">
@@ -286,7 +286,7 @@
                     </StackPanel>
                   </Button>
                 </Grid>
-                <TextBox Classes="pem" Height="210" IsReadOnly="True" Text="{Binding CsrPem}" />
+                <TextBox Classes="pem" Height="210" IsReadOnly="True" Text="{Binding CsrPem}" AutomationProperties.Name="Certificate signing request (PEM)" />
                 <TextBlock Classes="muted" Text="{Binding Status}" IsVisible="{Binding Status, Converter={x:Static ObjectConverters.IsNotNull}}" />
               </StackPanel>
             </Border>
