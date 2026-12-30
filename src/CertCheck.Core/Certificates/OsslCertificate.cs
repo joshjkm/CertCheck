@@ -1,5 +1,5 @@
-using System.Text.RegularExpressions;
 using CertCheck.Core.Interop;
+using CertCheck.Core.Revocation;
 
 namespace CertCheck.Core.Certificates;
 
@@ -27,7 +27,7 @@ public sealed record IssuerCheck(bool NameMatches, bool SignatureValid, bool Key
 
 /// <summary>An X.509 certificate backed by an OpenSSL <c>X509*</c>.</summary>
 /// <remarks>Two instances are equal when their SHA-256 fingerprints are equal.</remarks>
-public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertificate>
+public sealed class OsslCertificate : IDisposable, IEquatable<OsslCertificate>
 {
     private readonly X509Handle _handle;
     private readonly Lazy<CertificateInfo> _info;
@@ -343,8 +343,8 @@ public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertif
         var san = Extension(LibCrypto.NID_subject_alt_name);
         var sanEntries = san == 0 ? [] : GeneralNames.Read(san);
         var aia = ExtensionText(LibCrypto.NID_info_access) ?? string.Empty;
-        var crl = ExtensionText(LibCrypto.NID_crl_distribution_points) ?? string.Empty;
-        var deltaCrl = ExtensionText(LibCrypto.NID_freshest_crl) ?? string.Empty;
+        var crl = ExtensionText(LibCrypto.NID_crl_distribution_points);
+        var deltaCrl = ExtensionText(LibCrypto.NID_freshest_crl);
 
         var eku = LibCrypto.X509_get_extended_key_usage(_handle);
         // anyExtendedKeyUsage permits server authentication too; UINT32_MAX means there is no EKU extension at all.
@@ -382,8 +382,8 @@ public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertif
             AllowsServerAuthentication = serverAuth,
             CaIssuerUrls = AiaUrls(aia, "CA Issuers"),
             OcspUrls = AiaUrls(aia, "OCSP"),
-            CrlUrls = UriRegex().Matches(crl).Select(m => m.Groups[1].Value).ToList(),
-            DeltaCrlUrls = UriRegex().Matches(deltaCrl).Select(m => m.Groups[1].Value).ToList(),
+            CrlUrls = CrlScope.Urls(CrlScope.ParsePoints(crl)).ToList(),
+            DeltaCrlUrls = CrlScope.Urls(CrlScope.ParsePoints(deltaCrl)).ToList(),
             Sha1Fingerprint = Fingerprint(LibCrypto.EVP_sha1()),
             Sha256Fingerprint = Fingerprint(LibCrypto.EVP_sha256()),
             Pem = WritePem(),
@@ -470,10 +470,6 @@ public sealed partial class OsslCertificate : IDisposable, IEquatable<OsslCertif
             .Where(line => line.StartsWith(method + " - URI:", StringComparison.OrdinalIgnoreCase))
             .Select(line => line[(method.Length + " - URI:".Length)..].Trim())
             .ToList();
-
-    /// <summary>Matches a URI entry ("URI:...") in printed extension text; group 1 is the URI.</summary>
-    [GeneratedRegex(@"URI:(\S+)")]
-    private static partial Regex UriRegex();
 
     /// <summary>Determines whether file content looks like PEM: a BEGIN marker within the first 4 KB.</summary>
     private static bool LooksLikeText(ReadOnlySpan<byte> content)

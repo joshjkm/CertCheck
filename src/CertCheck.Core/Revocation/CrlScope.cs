@@ -62,6 +62,16 @@ internal static class CrlScope
     internal static IReadOnlyList<Point> ParsePoints(string? text) =>
         string.IsNullOrWhiteSpace(text) ? [] : ParsePoints(Lines(text));
 
+    /// <summary>
+    /// Returns the addresses the CRLs of <paramref name="points"/> are published at. A URI that names a CRL's issuer is
+    /// not one of them.
+    /// </summary>
+    /// <param name="points">The distribution points.</param>
+    /// <returns>The URIs, in order.</returns>
+    internal static IEnumerable<string> Urls(IEnumerable<Point> points) => points.SelectMany(p => p.Names)
+        .Where(n => n.StartsWith("URI:", StringComparison.Ordinal))
+        .Select(n => n["URI:".Length..]);
+
     /// <summary>Returns why a CRL does not cover a certificate.</summary>
     /// <param name="crl">The CRL's Issuing Distribution Point, or null when it has none.</param>
     /// <param name="points">The certificate's distribution points for this kind of CRL.</param>

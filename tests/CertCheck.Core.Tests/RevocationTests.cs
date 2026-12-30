@@ -779,6 +779,30 @@ public class RevocationTests
     }
 
     /// <summary>
+    /// Verifies that a URI naming the CRL's issuer is not taken for an address to download the CRL or delta CRL from.
+    /// </summary>
+    [Fact]
+    public void CrlIssuerUri_IsNotADownloadAddress()
+    {
+        static byte[] Tlv(byte tag, params byte[][] content) => [tag, (byte)content.Sum(c => c.Length), .. content.SelectMany(c => c)];
+        static byte[] Uri(string uri) => Tlv(0x86, System.Text.Encoding.ASCII.GetBytes(uri));
+
+        // Two distribution points: one with two addresses and a CRL issuer, one with only a CRL issuer.
+        var points = Tlv(0x30,
+            Tlv(0x30, Tlv(0xA0, Tlv(0xA0, Uri("http://a.test/1.crl"), Uri("ldap://a.test/1"))), Tlv(0xA2, Uri("http://issuer.test/x"))),
+            Tlv(0x30, Tlv(0xA2, Uri("http://issuer.test/y"))));
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=crl-issuer.example.test", key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509Extension("2.5.29.31", points, false));
+        request.CertificateExtensions.Add(new X509Extension("2.5.29.46", points, false));
+        using var created = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(9));
+        using var certificate = OsslCertificate.FromPem(created.ExportCertificatePem());
+
+        Assert.Equal(["http://a.test/1.crl", "ldap://a.test/1"], certificate.Info.CrlUrls);
+        Assert.Equal(["http://a.test/1.crl", "ldap://a.test/1"], certificate.Info.DeltaCrlUrls);
+    }
+
+    /// <summary>
     /// Verifies that OpenSSL's printed distribution points are parsed and used to judge which certificates and reasons
     /// a CRL covers.
     /// </summary>

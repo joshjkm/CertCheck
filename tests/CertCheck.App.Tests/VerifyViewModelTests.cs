@@ -566,6 +566,39 @@ public sealed class VerifyViewModelTests : IDisposable
         Assert.True(vm.HasResult);
     }
 
+    /// <summary>
+    /// Verifies that an unexpected error in an automatic analysis, which nothing awaits, is shown instead of ending the
+    /// app, even when showing it fails the first time.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task AutoAnalyze_UnexpectedError_IsShownInsteadOfEndingTheApp(int failures)
+    {
+        var vm = CreateViewModel();
+        vm.CertificateText = Pki.Leaf.CertPem;
+        await vm.AnalyzeAsync();
+        vm.AutoAnalyzeDelay = TimeSpan.FromMilliseconds(10);
+        vm.AutoAnalyze = true;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(vm.Verdict) && failures-- > 0)
+            {
+                throw new InvalidOperationException("boom");
+            }
+        };
+
+        vm.CertificateText = string.Empty; // Clears the results, which raises the error.
+        for (var i = 0; i < 200 && vm.ExportBlockedReason != "Analysis failed."; i++)
+        {
+            await Task.Delay(25, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal("Analysis failed.", vm.ExportBlockedReason);
+        Assert.Equal("Analysis failed", vm.Verdict!.Headline);
+        Assert.False(vm.IsBusy);
+    }
+
     /// <summary>Verifies that revocation is checked on request, shown on the cards and kept on reanalysis.</summary>
     [Fact]
     public async Task CheckRevocation_ShowsStatusOnCards_AndSurvivesReanalysis()

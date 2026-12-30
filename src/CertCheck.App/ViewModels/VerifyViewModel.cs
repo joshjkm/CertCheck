@@ -297,7 +297,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
 
     /// <summary>
     /// Analyzes the inputs once they haven't changed for <see cref="AutoAnalyzeDelay"/>; a later change restarts the
-    /// wait.
+    /// wait. An unexpected failure is shown on the page instead of ending the app, since nothing awaits this method.
     /// </summary>
     private async void ScheduleAnalysis()
     {
@@ -311,6 +311,10 @@ public sealed partial class VerifyViewModel : ViewModelBase
         catch (OperationCanceledException)
         {
             // A later change, or an analysis that already covers this one, cancelled the wait.
+        }
+        catch (Exception ex)
+        {
+            ShowFailure(ex);
         }
     }
 
@@ -333,16 +337,16 @@ public sealed partial class VerifyViewModel : ViewModelBase
         // running, and this analysis uses its answer).
         _analysisCancellation?.Cancel();
         var cancellation = _analysisCancellation = new CancellationTokenSource();
-        if (!HasAnyInput)
-        {
-            ResetResults();
-            return;
-        }
-
-        var snapshot = Snapshot();
-        IsBusy = true;
         try
         {
+            if (!HasAnyInput)
+            {
+                ResetResults();
+                return;
+            }
+
+            var snapshot = Snapshot();
+            IsBusy = true;
             var outcome = await Task.Run(() => RunAnalysis(snapshot, _trustStore(), cancellation.Token));
             if (version == _analysisVersion)
             {

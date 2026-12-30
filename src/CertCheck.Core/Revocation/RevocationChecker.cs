@@ -197,9 +197,7 @@ public sealed class RevocationChecker(IRevocationTransport? transport)
     private static async Task<RevocationStatus> ApplyDeltaCrlAsync(IRevocationTransport network, RevocationAttempt baseCrl, OsslCertificate certificate,
         OsslCertificate issuer, List<RevocationAttempt> attempts, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        var published = baseCrl.FreshestCrl.SelectMany(p => p.Names)
-            .Where(n => n.StartsWith("URI:", StringComparison.Ordinal))
-            .Select(n => n["URI:".Length..]);
+        var published = CrlScope.Urls(baseCrl.FreshestCrl);
         foreach (var url in certificate.Info.DeltaCrlUrls.Concat(published).Distinct(StringComparer.Ordinal))
         {
             var delta = await TryAsync(RevocationMethod.DeltaCrl, url, async uri =>
