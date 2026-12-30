@@ -846,6 +846,51 @@ public class RevocationTests
     }
 
     /// <summary>
+    /// Verifies that distribution points are read as OpenSSL 3.0 prints them: a heading directly after the last name, and no
+    /// blank line between points.
+    /// </summary>
+    [Fact]
+    public void CrlScopeText_FromOpenSsl30_IsParsed()
+    {
+        var points = CrlScope.ParsePoints("""
+            Full Name:
+              URI:http://a.test/1.crl
+              URI:ldap://a.test/cn=1Reasons:
+              Key Compromise
+            CRL Issuer:
+              DirName:CN = Other
+            CRL Issuer:
+              URI:http://issuer.test/x
+            Full Name:
+              URI:http://b.test/1.crlCRL Issuer:
+              URI:http://issuer.test/y
+            Full Name:
+              URI:http://c.test/1.crl
+            """);
+        var issuing = CrlScope.ParseIssuing("""
+            Full Name:
+              URI:http://a.test/1.crlOnly CA Certificates
+            Only Some Reasons:
+              Key Compromise
+            """);
+        var someReasons = CrlScope.ParseIssuing("""
+            Full Name:
+              URI:http://a.test/1.crlOnly Some Reasons:
+              Key Compromise
+            """);
+
+        Assert.Equal(["http://a.test/1.crl", "ldap://a.test/cn=1", "http://b.test/1.crl", "http://c.test/1.crl"], CrlScope.Urls(points));
+        Assert.Equal([2, 0, 1, 1], points.Select(p => p.Names.Count));
+        Assert.Equal([true, false, false, false], points.Select(p => p.SomeReasons));
+        Assert.NotNull(issuing);
+        Assert.True(issuing.OnlyCaCertificates);
+        Assert.True(issuing.Point.SomeReasons);
+        Assert.Equal(["URI:http://a.test/1.crl"], issuing.Point.Names);
+        Assert.True(someReasons!.Point.SomeReasons);
+        Assert.Equal(["URI:http://a.test/1.crl"], someReasons.Point.Names);
+    }
+
+    /// <summary>
     /// Verifies that a certificate on hold is reported as revoked, with the finding saying it is on hold.
     /// </summary>
     [Fact]

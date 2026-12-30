@@ -15,7 +15,9 @@ namespace CertCheck.Core.Revocation;
 /// Only Some Reasons:
 ///   Key Compromise, CA Compromise
 /// </code>
-/// Distribution points in a CRL Distribution Points extension are separated by a blank line.
+/// Distribution points in a CRL Distribution Points extension are separated by a blank line in some OpenSSL versions and by
+/// nothing in others. OpenSSL 3.0 also leaves out the line break after the last name, so the next heading follows it
+/// directly: <c>URI:http://crl.example/part1.crlReasons:</c>.
 /// </remarks>
 internal static class CrlScope
 {
@@ -123,17 +125,60 @@ internal static class CrlScope
         crl?.Point.SomeReasons == true
         || points.Any(p => p.SomeReasons && p.Names.Contains("URI:" + source, StringComparer.OrdinalIgnoreCase));
 
-    /// <summary>Splits printed text into lines, without trailing white space.</summary>
-    private static List<string> Lines(string text) =>
-        text.Replace("\r\n", "\n").Split('\n').Select(l => l.TrimEnd()).ToList();
+    /// <summary>
+    /// The headings and flags that can follow a list of names. One that ends with another comes before it.
+    /// </summary>
+    private static readonly string[] AfterNames =
+    [
+        "Only Some Reasons:", "Reasons:", "CRL Issuer:", "Only User Certificates", "Only CA Certificates", "Only Attribute Certificates", "Indirect CRL",
+    ];
 
-    /// <summary>Parses distribution points from printed lines; a blank line ends a point.</summary>
+    /// <summary>
+    /// Splits printed text into lines, without trailing white space, and a heading from the name it directly follows.
+    /// </summary>
+    private static List<string> Lines(string text)
+    {
+        var lines = new List<string>();
+        foreach (var line in text.Replace("\r\n", "\n").Split('\n').Select(l => l.TrimEnd()))
+        {
+            var heading = line.Length > 0 && char.IsWhiteSpace(line[0])
+                ? AfterNames.FirstOrDefault(h => line.EndsWith(h, StringComparison.Ordinal))
+                : null;
+            if (heading is null)
+            {
+                lines.Add(line);
+                continue;
+            }
+
+            lines.Add(line[..^heading.Length].TrimEnd());
+            lines.Add(heading);
+        }
+
+        return lines;
+    }
+
+    /// <summary>
+    /// Returns the place of a heading in a printed distribution point (name, reasons, CRL issuer), or 0 for another line.
+    /// </summary>
+    private static int PlaceOf(string heading) => heading switch
+    {
+        "Full Name:" or "Relative Name:" => 1,
+        "Reasons:" or "Only Some Reasons:" => 2,
+        "CRL Issuer:" => 3,
+        _ => 0,
+    };
+
+    /// <summary>
+    /// Parses distribution points from printed lines. A blank line ends a point, and so does a heading that can't follow
+    /// the previous one in the same point.
+    /// </summary>
     private static List<Point> ParsePoints(List<string> lines)
     {
         var points = new List<Point>();
         var names = new List<string>();
         bool relative = false, someReasons = false, any = false;
         string? section = null;
+        var place = 0;
 
         void Finish()
         {
@@ -145,6 +190,7 @@ internal static class CrlScope
             names = [];
             relative = someReasons = any = false;
             section = null;
+            place = 0;
         }
 
         foreach (var line in lines)
@@ -164,6 +210,16 @@ internal static class CrlScope
                 }
 
                 continue;
+            }
+
+            if (PlaceOf(line) is > 0 and var next)
+            {
+                if (next <= place)
+                {
+                    Finish();
+                }
+
+                place = next;
             }
 
             section = line;

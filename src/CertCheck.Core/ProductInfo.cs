@@ -11,13 +11,13 @@ public static partial class ProductInfo
 
     /// <summary>
     /// Gets the version, as set by <c>&lt;Version&gt;</c> in <c>Directory.Build.props</c> (or <c>-p:Version=</c> at
-    /// build time), e.g. <c>1.0.44</c>.
+    /// build time), e.g. <c>1.0.45</c>.
     /// </summary>
     public static string Version { get; } = ReadVersion(typeof(ProductInfo).Assembly);
 
     /// <summary>
     /// Gets the User-Agent sent with every HTTP request (downloads, OCSP and CRL requests, redirect checks), e.g.
-    /// <c>CertCheck/1.0.44</c>.
+    /// <c>CertCheck/1.0.45</c>.
     /// </summary>
     public static string UserAgent { get; } = $"{Name}/{NotTokenCharacters().Replace(Version, "-")}";
 
