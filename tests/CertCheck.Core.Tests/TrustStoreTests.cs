@@ -511,7 +511,8 @@ public class TrustStoreTests
         Assert.NotEqual(0, refused);
 
         // Both the root's own EKU and the store's list of purposes for it (CERT_ENHKEY_USAGE_PROP_ID) allow TLS servers,
-        // where there is one.
+        // where there is one, and Microsoft hasn't withdrawn that purpose (CERT_DISALLOWED_ENHKEY_USAGE_PROP_ID). Few
+        // computers have a root with a withdrawn purpose, but GitHub's Windows runners have all of Microsoft's roots.
         static bool ServerPurpose(X509Certificate2 root)
         {
             if (root.Extensions.OfType<X509EnhancedKeyUsageExtension>().Any(e => e.EnhancedKeyUsages["1.3.6.1.5.5.7.3.1"] is null))
@@ -519,14 +520,20 @@ public class TrustStoreTests
                 return false;
             }
 
+            return ListsServers(root, 9) != false && ListsServers(root, 122) != true;
+        }
+
+        // Whether a property that holds a list of purposes includes TLS servers; null when the root doesn't have it.
+        static bool? ListsServers(X509Certificate2 root, uint property)
+        {
             uint size = 0;
-            if (!CertGetCertificateContextProperty(root.Handle, 9, null, ref size))
+            if (!CertGetCertificateContextProperty(root.Handle, property, null, ref size))
             {
-                return true;
+                return null;
             }
 
             var usage = new byte[size];
-            return CertGetCertificateContextProperty(root.Handle, 9, usage, ref size) &&
+            return CertGetCertificateContextProperty(root.Handle, property, usage, ref size) &&
                    usage.AsSpan().IndexOf((ReadOnlySpan<byte>)[0x06, 0x08, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01]) >= 0;
         }
     }
