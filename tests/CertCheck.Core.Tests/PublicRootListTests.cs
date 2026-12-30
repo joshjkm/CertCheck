@@ -612,6 +612,164 @@ public sealed class PublicRootListTests : IDisposable
         Assert.Contains("supplied root", openSsl.Title);
     }
 
+    // ---- Mozilla's root and a supplied cross-signed copy of it ----
+
+    /// <summary>The server-sent options of these tests.</summary>
+    private static readonly ChainAnalysisOptions ServerSent = new() { SourceKind = ChainSourceKind.ServerSent };
+
+    /// <summary>
+    /// Verifies that sending a cross-signed copy of a Mozilla root, whose own root is unknown, doesn't make the chain
+    /// incomplete.
+    /// </summary>
+    [Fact]
+    public void Analysis_CopyOfAMozillaRootLeadingNowhere_StillEndsAtMozillasRoot()
+    {
+        var copy = TestPki.Intermediate(OtherRoot, "CertCheck Test Root CA", reuseKey: Pki.Root.Key);
+        using var store = InMemoryTrustStore.Empty;
+        store.UsePublicRoots(TestBundles.List(Pki.Root));
+
+        var analysis = Analyze(store, ServerSent, Pki.Leaf, Pki.Intermediate, copy);
+
+        Assert.True(analysis.IsComplete);
+        Assert.Null(analysis.Missing);
+        Assert.Equal([Pki.Leaf.Sha256, Pki.Intermediate.Sha256, Pki.Root.Sha256], analysis.Chain.Select(e => e.Certificate.Sha256Fingerprint));
+        Assert.Equal(CertificateSource.PublicRootList, analysis.Chain[^1].Source);
+        Assert.Equal(copy.Sha256, Assert.Single(analysis.CrossSignedPaths).Certificates[0].Sha256Fingerprint);
+        Assert.Equal(Severity.Warning, analysis.OverallSeverity);
+    }
+
+    /// <summary>
+    /// Verifies that a supplied copy of the Mozilla root is used rather than a cross-signed copy, whatever the order and
+    /// however long the copy's path is valid.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Analysis_SuppliedMozillaRootAndItsCopy_EndsAtTheSuppliedRoot(bool copyFirst)
+    {
+        var root = TestPki.Root("CertCheck Test Root CA", reuseKey: Pki.Root.Key, notAfter: DateTimeOffset.UtcNow.AddYears(5));
+        var copy = TestPki.Intermediate(OtherRoot, "CertCheck Test Root CA", reuseKey: Pki.Root.Key);
+        using var store = InMemoryTrustStore.Empty;
+        store.UsePublicRoots(TestBundles.List(root, OtherRoot));
+        TestCert[] input = copyFirst ? [Pki.Leaf, Pki.Intermediate, copy, root] : [Pki.Leaf, Pki.Intermediate, root, copy];
+
+        var analysis = Analyze(store, ServerSent, input);
+
+        Assert.Equal(root.Sha256, analysis.Chain[^1].Certificate.Sha256Fingerprint);
+        Assert.Equal(CertificateSource.Provided, analysis.Chain[^1].Source);
+    }
+
+    /// <summary>
+    /// Verifies that choosing between two versions of an intermediate also ends at Mozilla's root rather than following a
+    /// copy of that root that leads nowhere.
+    /// </summary>
+    [Fact]
+    public void Analysis_ChoosingAnIntermediate_CountsMozillasRootDespiteACopyLeadingNowhere()
+    {
+        var unlisted = TestPki.Root("CertCheck Unlisted Root CA");
+        var unlistedVersion = TestPki.Intermediate(unlisted, "CertCheck Test Issuing CA", reuseKey: Pki.Intermediate.Key);
+        var copy = TestPki.Intermediate(OtherRoot, "CertCheck Test Root CA", reuseKey: Pki.Root.Key);
+        using var store = InMemoryTrustStore.Empty;
+        store.UsePublicRoots(TestBundles.List(Pki.Root));
+
+        var analysis = Analyze(store, ServerSent, Pki.Leaf, unlistedVersion, unlisted, Pki.Intermediate, copy);
+
+        Assert.Equal([Pki.Leaf.Sha256, Pki.Intermediate.Sha256, Pki.Root.Sha256], analysis.Chain.Select(e => e.Certificate.Sha256Fingerprint));
+    }
+
+    /// <summary>
+    /// Verifies that a cross-signed path ends at Mozilla's root rather than following a copy of that root that leads
+    /// nowhere, and that the copy isn't called unrelated.
+    /// </summary>
+    [Fact]
+    public void Analysis_CrossSignedPath_EndsAtMozillasRootDespiteACopyLeadingNowhere()
+    {
+        var copy = TestPki.Intermediate(OtherRoot, "CertCheck Test Root CA", reuseKey: Pki.Root.Key);
+        var otherCopy = TestPki.Intermediate(ThirdRoot, "CertCheck Public Root CA", reuseKey: OtherRoot.Key);
+        using var store = Pki.TrustStore();
+        store.UsePublicRoots(TestBundles.List(OtherRoot));
+
+        var analysis = Analyze(store, ServerSent, Pki.Leaf, Pki.Intermediate, copy, otherCopy);
+
+        var path = Assert.Single(analysis.CrossSignedPaths);
+        Assert.Equal([copy.Sha256], path.Certificates.Select(c => c.Sha256Fingerprint));
+        Assert.Equal(OtherRoot.Sha256, path.Root?.Sha256Fingerprint);
+        Assert.True(path.RootInPublicList);
+        Assert.True(path.IsIncluded);
+        Assert.DoesNotContain(analysis.Findings, f => f.Code == FindingCode.UnrelatedCertificate);
+    }
+
+    /// <summary>
+    /// Verifies that the chain still goes through the copy when that leads to a root this computer trusts, also one the
+    /// operating system only trusts when asked.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Analysis_CopyLeadingToATrustedRoot_IsFollowedInsteadOfMozillasRoot(bool onDemand, bool sendOldRoot)
+    {
+        var copy = TestPki.Intermediate(OtherRoot, "CertCheck Test Root CA", reuseKey: Pki.Root.Key);
+        var source = new MapRootSource { [OtherRoot.Sha256] = OtherRoot, [copy.Sha256] = OtherRoot };
+        using InMemoryTrustStore store = onDemand
+            ? new SystemTrustStore([], [], "Test system store", source)
+            : new InMemoryTrustStore([OtherRoot.ToOssl()], "Test trust store");
+        store.UsePublicRoots(TestBundles.List(Pki.Root));
+
+        var analysis = Analyze(store, ServerSent, [Pki.Leaf, Pki.Intermediate, copy, .. sendOldRoot ? new[] { OtherRoot } : []]);
+
+        Assert.True(analysis.IsTrusted);
+        Assert.Equal([Pki.Leaf.Sha256, Pki.Intermediate.Sha256, copy.Sha256, OtherRoot.Sha256],
+            analysis.Chain.Select(e => e.Certificate.Sha256Fingerprint));
+    }
+
+    /// <summary>
+    /// Verifies that the chain goes through a copy leading to another Mozilla root when the direct root can't be used.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Analysis_UnusableMozillaRoot_IsPassedOverForACopyLeadingToAnother(bool overLimit)
+    {
+        var direct = overLimit
+            ? TestPki.Root("CertCheck Test Root CA", reuseKey: Pki.Root.Key, pathLength: 0)
+            : TestPki.Root("CertCheck Test Root CA", reuseKey: Pki.Root.Key, notAfter: TestPki.LongAgo.AddYears(1));
+        var copy = TestPki.Intermediate(OtherRoot, "CertCheck Test Root CA", reuseKey: Pki.Root.Key);
+        using var store = InMemoryTrustStore.Empty;
+        store.UsePublicRoots(TestBundles.List(direct, OtherRoot));
+
+        var analysis = Analyze(store, ServerSent, Pki.Leaf, Pki.Intermediate, copy);
+
+        Assert.Equal([Pki.Leaf.Sha256, Pki.Intermediate.Sha256, copy.Sha256, OtherRoot.Sha256],
+            analysis.Chain.Select(e => e.Certificate.Sha256Fingerprint));
+    }
+
+    /// <summary>
+    /// Verifies that when only a cross-signed intermediate leads to a Mozilla root, it isn't called unneeded and the
+    /// chain isn't said to be rejected by clients that use Mozilla's list.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Analysis_OnlyACrossSignedIntermediateLeadsToAMozillaRoot_SaysWhoNeedsIt(bool serverSent)
+    {
+        var copy = TestPki.Intermediate(OtherRoot, "CertCheck Test Issuing CA", reuseKey: Pki.Intermediate.Key);
+        using var store = Pki.TrustStore();
+        store.UsePublicRoots(TestBundles.List(OtherRoot));
+
+        var analysis = Analyze(store, serverSent ? ServerSent : null, Pki.Leaf, Pki.Intermediate, copy);
+
+        var finding = Assert.Single(analysis.Findings, f => f.CertificateFingerprint == copy.Sha256);
+        Assert.Equal(Severity.Info, finding.Severity);
+        Assert.DoesNotContain("not needed", finding.Detail);
+        Assert.Contains("only through this copy", finding.Detail);
+        Assert.Equal(!serverSent, finding.Detail.Contains("not included in exports", StringComparison.Ordinal));
+        var note = Assert.Single(analysis.Findings, f => f.Code == FindingCode.RootNotInPublicList);
+        Assert.Contains("cross-signed", note.Detail);
+        Assert.DoesNotContain("so they reject this chain", note.Detail);
+        Assert.False(Assert.Single(analysis.CrossSignedPaths).IsIncluded); // The export rule is unchanged.
+    }
+
     // ---- Helpers ----
 
     /// <summary>

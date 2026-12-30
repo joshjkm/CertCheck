@@ -144,7 +144,8 @@ expected, never replaces the copy in use. Hover the engine box for its state.
   another version of a CA in the chain that would (e.g. a re-issued intermediate with a lower `pathlen`), is a warning
   and is left out of exports and revocation checks. In Verify, OpenSSL's cross-check is given the chain CertCheck
   exports, so a certificate left out of exports doesn't change it; for a server, it gets what the server sends, in order.
-* Missing intermediates (with the AIA download URL), unrelated, duplicate and cross-signed extra certificates.
+* Missing intermediates (with the AIA download URL), unrelated, duplicate and cross-signed extra certificates. An extra
+  CA certificate with the name of one in the chain but another key (re-keyed) is a warning: no client can use it.
 * Cross-signed roots: when a CA moves to a new root, servers send the new root cross-signed by the older one
   (e.g. GoDaddy: *GoDaddy TLS Root CA - R1* cross-signed by *Go Daddy Root Certificate Authority - G2*). The chain is
   built trusted-first like modern clients, so on a computer that trusts the new root it ends there. The cross-signed
@@ -159,9 +160,13 @@ expected, never replaces the copy in use. Hover the engine box for its state.
   a warning when a server sends it), because older clients (e.g. OpenSSL 1.0.x) build the chain through it and fail.
   *Include the root* adds the root that cross-signed the exported copy, and the option names it.
   If this computer trusts only the older root, the chain is built through the cross-signed copy whatever the order
-  the certificates were supplied in (as long as the copy is within its path length limits); a server that sends the untrusted new root *before* the copy gets a warning,
+  the certificates were supplied in (as long as the copy is within its path length limits). If it trusts neither, the
+  chain ends at the new root when Mozilla's list has it, unless that root has expired, is distrusted or breaks its path
+  length limit and the copy leads to a better one. A server that sends the untrusted new root *before* the copy gets a warning,
   because OpenSSL-based clients take the first one and fail. A copy of an intermediate signed by a CA higher up in the
-  same chain is followed through the chain to its root. On the Scan page, a root the server doesn't send appears
+  same chain is followed through the chain to its root. A copy counts as cross-signed when the chain's own issuer didn't
+  sign it, even if both issuers have the same name. A cross-signed copy of an intermediate isn't exported; when only
+  that copy leads to a root in Mozilla's list, CertCheck says which clients need it. On the Scan page, a root the server doesn't send appears
   directly below the certificate it issued (also for a cross-signed path), ahead of a cross-signed path. An
   "issued by" line connects two cards only when the lower one really issued the upper one.
 * Order: input order vs. correct order (fixed automatically on export); for servers, wrong order is a warning.

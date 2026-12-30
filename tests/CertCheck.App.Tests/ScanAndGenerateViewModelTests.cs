@@ -67,6 +67,29 @@ public sealed class ScanViewModelTests
         Assert.DoesNotContain(oldRoot.CertPem.Trim(), sent.Value.Chain);
     }
 
+    /// <summary>
+    /// Verifies the labels of a self-signed root whose cross-signed copy is used, and of a CA with another key.
+    /// </summary>
+    [Fact]
+    public async Task Scan_UnusedVersionsOfAChainCa_AreLabelledByWhatTheyAre()
+    {
+        var oldRoot = TestPki.Root("CertCheck Old Root CA");
+        var crossSigned = TestPki.Intermediate(oldRoot, "CertCheck Test Root CA", reuseKey: Pki.Root.Key);
+        var rekeyed = TestPki.Intermediate(Pki.Root, "CertCheck Test Issuing CA");
+        using var trust = new InMemoryTrustStore([oldRoot.ToOssl()], "Test trust store");
+        using var server = new TestTlsServer(Pki.Leaf, [Pki.Intermediate, crossSigned, Pki.Root, rekeyed]);
+        var vm = CreateViewModel(trust: trust);
+        vm.Target = server.Target;
+        vm.ProbeProtocols = false;
+        vm.CheckRevocation = false;
+
+        await vm.ScanCommand.ExecuteAsync(null);
+
+        Assert.Null(vm.ErrorMessage);
+        Assert.Equal("ROOT CA · DIRECT PATH (NOT USED)", Assert.Single(vm.ServedItems, i => i.Fingerprint == Pki.Root.Sha256).RoleLabel);
+        Assert.Equal("SAME NAME, DIFFERENT KEY (NOT USED)", Assert.Single(vm.ServedItems, i => i.Fingerprint == rekeyed.Sha256).RoleLabel);
+    }
+
     /// <summary>Verifies that the trust store's root of a served cross-signed root is shown below it.</summary>
     [Fact]
     public async Task Scan_CrossSignedRootWhoseRootIsNotSent_ShowsThatRootBelowIt()

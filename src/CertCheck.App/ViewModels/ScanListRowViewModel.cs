@@ -30,7 +30,7 @@ public sealed class ScanListRowViewModel(string target) : SeverityItem
     private static readonly HashSet<FindingCode> ChainCodes =
     [
         FindingCode.MissingIntermediate, FindingCode.OrderIncorrect, FindingCode.UnrelatedCertificate,
-        FindingCode.WrongIssuerCertificate, FindingCode.DuplicateCertificate, FindingCode.CrossSignedExtra,
+        FindingCode.WrongIssuerCertificate, FindingCode.DuplicateCertificate, FindingCode.CrossSignedExtra, FindingCode.SameNameDifferentKey,
         FindingCode.PathLengthExceeded, FindingCode.RootNotTrusted, FindingCode.RootDistrusted, FindingCode.CertificateDistrusted,
         FindingCode.KeyIdentifierMismatch, FindingCode.IssuerNotCa, FindingCode.IssuerCannotSign, FindingCode.SelfSignedLeaf,
     ];

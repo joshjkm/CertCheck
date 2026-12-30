@@ -163,8 +163,18 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
     /// <param name="IsCurrent">Whether every certificate on it is within its validity period.</param>
     /// <param name="IsDistrusted">Whether this computer explicitly distrusts a certificate on it.</param>
     /// <param name="NotAfter">When the first certificate on it expires.</param>
-    private readonly record struct WayUp(Reach Reach, bool IsCurrent, bool IsDistrusted, DateTimeOffset NotAfter) : IComparable<WayUp>
+    /// <param name="Last">The certificate it ends at: a root, or the last one that could be followed.</param>
+    private readonly record struct WayUp(Reach Reach, bool IsCurrent, bool IsDistrusted, DateTimeOffset NotAfter, OsslCertificate Last) : IComparable<WayUp>
     {
+        /// <summary>
+        /// Returns whether to follow this way up, through supplied certificates, although a root in Mozilla's list issued
+        /// the same certificate directly: when it leads to a root this computer trusts, or clients can't use the direct
+        /// root (expired, distrusted or beyond its path length limit) and this way up is better.
+        /// </summary>
+        /// <param name="direct">The way up that ends at that root.</param>
+        public bool IsPreferredTo(WayUp direct) => Reach == Reach.TrustedRoot ||
+            ((direct.Reach == Reach.BreaksLimit || !direct.IsCurrent || direct.IsDistrusted) && CompareTo(direct) > 0);
+
         /// <inheritdoc />
         public int CompareTo(WayUp other) =>
             (Reach, IsCurrent && !IsDistrusted, !IsDistrusted, NotAfter).CompareTo(
@@ -212,6 +222,37 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
     }
 
     /// <summary>
+    /// Returns whether to follow the supplied cross-signed copy <paramref name="copy"/> although a root in Mozilla's list
+    /// issued the same certificate directly (see <see cref="WayUp.IsPreferredTo"/>). Following a copy that leads nowhere
+    /// would report an issuer as missing that no client needs. The operating system is asked about the root the copy
+    /// leads to, because it can trust that one on demand without trusting the direct root.
+    /// </summary>
+    /// <param name="copy">The supplied issuer to follow, which is not self-signed.</param>
+    /// <param name="direct">The root in Mozilla's list, or the supplied version of it.</param>
+    /// <param name="unique">The supplied certificates, without duplicates.</param>
+    /// <param name="used">The fingerprints of the certificates already in the chain.</param>
+    /// <param name="publicRoots">Mozilla's root list.</param>
+    /// <param name="below">
+    /// The number of intermediate CA certificates (not self-issued) between the issuer and the end-entity.
+    /// </param>
+    /// <param name="now">The evaluation time.</param>
+    /// <param name="search">The issuer checks and search limit of the analysis.</param>
+    /// <param name="cancellationToken">Stops waiting for the operating system's root lookup.</param>
+    private bool FollowsCopy(OsslCertificate copy, OsslCertificate direct, List<Supplied> unique, HashSet<string> used, PublicRootList? publicRoots,
+        int below, DateTimeOffset now, IssuerSearch search, CancellationToken cancellationToken)
+    {
+        WayUp Way(OsslCertificate start) => BestWayUp(start, unique, used, publicRoots, below, now, search);
+        var way = Way(copy);
+        if (way.IsPreferredTo(Way(direct)))
+        {
+            return true;
+        }
+
+        return way.Reach != Reach.BreaksLimit && !way.IsDistrusted && TrustStore.TryAddSystemRoot(way.Last, cancellationToken) &&
+               Way(copy).Reach == Reach.TrustedRoot;
+    }
+
+    /// <summary>
     /// Returns where following <paramref name="start"/> up through the supplied certificates ends, without asking the
     /// operating system. When several supplied certificates could be the issuer, each is tried and the best way up
     /// counts. A way up that exceeds a path length limit is the worst: clients reject it.
@@ -235,13 +276,13 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
         return From(start, below, 0);
 
         // The way up that ends at a certificate.
-        WayUp EndAt(Reach reach, OsslCertificate last) => Through(last, new WayUp(reach, true, false, DateTimeOffset.MaxValue));
+        WayUp EndAt(Reach reach, OsslCertificate last) => Through(last, new WayUp(reach, true, false, DateTimeOffset.MaxValue, last));
 
         // A way up with the certificate below it added.
         WayUp Through(OsslCertificate certificate, WayUp above) => new(above.Reach,
             above.IsCurrent && certificate.Info.GetValidity(now) is not (ValidityState.Expired or ValidityState.NotYetValid),
             above.IsDistrusted || TrustStore.IsDistrusted(certificate),
-            certificate.Info.NotAfter < above.NotAfter ? certificate.Info.NotAfter : above.NotAfter);
+            certificate.Info.NotAfter < above.NotAfter ? certificate.Info.NotAfter : above.NotAfter, above.Last);
 
         // The best way up from current, depth issuer steps above start.
         WayUp From(OsslCertificate current, int below, int depth)
@@ -276,17 +317,23 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
 
             var issuers = unique.Where(s => !visited.Contains(s.Certificate.Sha256Fingerprint) &&
                                             current.IssuerNameEquals(s.Certificate) && search.Check(current, s.Certificate).SignatureValid).ToList();
+            // A root in Mozilla's list that issued it, as supplied if it was.
+            WayUp? direct = null;
+            if (publicRoots?.FindIssuer(current) is { } publicRoot)
+            {
+                var root = issuers.FirstOrDefault(s => s.Certificate.Info.IsSelfSigned)?.Certificate ?? publicRoot;
+                direct = EndAt(TooLong(LimitsOf(root, publicRoots).Certificate, below) ? Reach.BreaksLimit : Reach.PublicRoot, root);
+            }
+
             if (issuers.Count == 0)
             {
-                return publicRoots?.FindIssuer(current) is not { } publicRoot
-                    ? EndAt(Reach.Nowhere, current)
-                    : Through(current, EndAt(TooLong(publicRoot, below) ? Reach.BreaksLimit : Reach.PublicRoot, publicRoot));
+                return direct is { } only ? Through(current, only) : EndAt(Reach.Nowhere, current);
             }
 
             visited.Add(current.Sha256Fingerprint);
             var best = issuers.Select(issuer => From(issuer.Certificate, below, depth + 1)).Max();
             visited.Remove(current.Sha256Fingerprint);
-            return Through(current, best);
+            return Through(current, direct is { } directWay && !best.IsPreferredTo(directWay) ? directWay : best);
         }
     }
 
@@ -418,10 +465,10 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
 
     /// <summary>
     /// Finds supplied cross-signed copies of the chain's CA certificates (same name and key as one in the chain,
-    /// another issuer) and follows each up through the remaining supplied certificates, or a CA higher up in the chain,
-    /// to its root. When several supplied certificates could be the next issuer, each way up is tried and the best one
-    /// is kept: usable (current and within path length limits) first, then by its root (trusted here, in Mozilla's
-    /// list, any root).
+    /// issued by another CA, which can have the same name as the chain's issuer) and follows each up through the
+    /// remaining supplied certificates, or a CA higher up in the chain, to its root. When several supplied certificates
+    /// could be the next issuer, each way up is tried and the best one is kept: usable (current and within path length
+    /// limits) first, then by its root (trusted here, in Mozilla's list, any root).
     /// </summary>
     /// <param name="path">The chain, end-entity first.</param>
     /// <param name="complete">
@@ -458,9 +505,11 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
         {
             var replaced = path[k].Certificate.Info;
             var copyOfRoot = k == path.Count - 1 && replaced.IsSelfSigned;
+            var issuer = k + 1 < path.Count ? path[k + 1].Certificate : copyOfRoot ? path[k].Certificate : null;
             var copies = unique.Where(s => !s.Certificate.Info.IsSelfSigned &&
                                            s.Certificate.Info.Subject == replaced.Subject &&
-                                           s.Certificate.Info.Issuer != replaced.Issuer &&
+                                           (s.Certificate.Info.Issuer != replaced.Issuer ||
+                                            (issuer is not null && !search.Check(s.Certificate, issuer).SignatureValid)) &&
                                            s.Certificate.Info.PublicKey.PublicKeySha256 == replaced.PublicKey.PublicKeySha256 &&
                                            Available(s) && !above.Contains(s.Certificate.Sha256Fingerprint)).ToList();
             starts.UnionWith(copies.Select(c => c.Certificate.Sha256Fingerprint));
@@ -556,11 +605,10 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
                 var issuers = unique.Where(s => !onTrail.Contains(s.Certificate.Sha256Fingerprint) &&
                                                 (Available(s) || chainIndex.GetValueOrDefault(s.Certificate.Sha256Fingerprint, -1) > k) &&
                                                 current.IssuerNameEquals(s.Certificate) && search.Check(current, s.Certificate).SignatureValid).ToList();
-                if (issuers.Count == 0)
+                var publicRoot = publicRoots?.FindIssuer(current);
+                if (issuers.Count == 0 && publicRoot is null)
                 {
-                    routes.Add(publicRoots?.FindIssuer(current) is { } publicRoot
-                        ? EndAt([.. trail], publicRoot, CertificateSource.PublicRootList, false)
-                        : new Route([.. trail], null, null, null, false));
+                    routes.Add(new Route([.. trail], null, null, null, false));
                     return;
                 }
 
@@ -580,6 +628,13 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
                     Follow(issuer.Certificate);
                     trail.RemoveAt(trail.Count - 1);
                     onTrail.Remove(fingerprint);
+                }
+
+                // Last, so that an equally good way up through supplied certificates is kept. Not when that root was
+                // supplied: it is one of the issuers.
+                if (publicRoot is not null && !issuers.Any(s => s.Certificate.Info.IsSelfSigned))
+                {
+                    routes.Add(EndAt([.. trail], publicRoot, CertificateSource.PublicRootList, false));
                 }
             }
         }
@@ -635,7 +690,10 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
         var info = copy.Certificate.Info;
         var replaced = path[alternate.ChainIndex].Certificate.Info;
         var ofRoot = alternate.CopyOfRoot;
-        var intro = $"'{info.DisplayName}' (position #{copy.Index + 1}) issued by '{info.IssuerDisplayName}' is a cross-signed copy of " +
+        var issuer = replaced.Issuer == info.Issuer
+            ? $"'{info.IssuerDisplayName}' (another CA with the same name as the chain's issuer, but a different key)"
+            : $"'{info.IssuerDisplayName}'";
+        var intro = $"'{info.DisplayName}' (position #{copy.Index + 1}) issued by {issuer} is a cross-signed copy of " +
                     (ofRoot ? $"the root '{replaced.DisplayName}'" : $"'{replaced.DisplayName}' in this chain") + " (same name and key).";
         var remedy = serverSent ? "Remove it from the server's chain file." : "It is not included in exports.";
 
@@ -698,6 +756,11 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
                         : ofRoot
                             ? $"Clients that trust '{replaced.DisplayName}' don't need it, so " +
                               (serverSent ? "it is not needed." : "it is not included in exports.")
+                            : IsOnlyWayToPublicRoot(alternate, path, included, publicRoots)
+                                ? $"Mozilla's list does not have the chain's root '{path[^1].Certificate.Info.DisplayName}', so clients that use it " +
+                                  "(e.g. Firefox, curl and most Linux systems) trust this certificate only through this copy. " +
+                                  (serverSent ? "Keep sending it if such clients connect. " : "It is not included in exports: add it to the server's chain file if such clients connect. ") +
+                                  "Clients that don't try other paths (e.g. OpenSSL-based ones such as curl) use whichever version the server sends first."
                             : serverSent ? "It is not needed." : "It is not included in exports.";
             findings.Add(new Finding(useless && serverSent && !alternate.IsIncluded ? Severity.Warning : Severity.Info, FindingCode.CrossSignedExtra,
                 $"Cross-signed {(ofRoot ? "root" : "CA certificate")}: {info.DisplayName}",
@@ -741,6 +804,15 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
             }
         }
     }
+
+    /// <summary>
+    /// Returns whether clients that use Mozilla's root list can trust the chain only through a copy of an intermediate,
+    /// <paramref name="alternate"/>: it is usable and leads to a root in the list, which has neither the chain's root nor
+    /// that of the <paramref name="included"/> copy.
+    /// </summary>
+    private static bool IsOnlyWayToPublicRoot(AlternatePath alternate, List<PathEntry> path, AlternatePath? included, PublicRootList? publicRoots) =>
+        !alternate.CopyOfRoot && alternate.NotCurrent is null && alternate.TooLong is null && alternate.RootInPublicList == true &&
+        included?.RootInPublicList != true && path[^1].Certificate.Info.IsSelfSigned && publicRoots?.ContainsEquivalent(path[^1].Certificate) == false;
 
     /// <summary>
     /// Describes the root a cross-signed path leads to, and whether this computer trusts it or Mozilla's list has it,

@@ -289,6 +289,18 @@ public sealed partial class ChainItemViewModel : SeverityItem
     };
 
     /// <summary>
+    /// Returns the role label of an unused certificate that is the self-signed root of a cross-signed CA in the chain, or
+    /// a CA with the name of one in the chain but another key.
+    /// </summary>
+    /// <param name="info">The certificate, which is in neither the chain nor a cross-signed path.</param>
+    /// <param name="findings">The findings about it.</param>
+    /// <returns>The role label, or null for any other certificate.</returns>
+    public static string? UnusedVersionRole(CertificateInfo info, IReadOnlyList<Finding> findings) =>
+        findings.Any(f => f.Code == FindingCode.SameNameDifferentKey) ? "SAME NAME, DIFFERENT KEY (NOT USED)"
+        : info.IsSelfSigned && findings.Any(f => f.Code == FindingCode.CrossSignedExtra) ? "ROOT CA · DIRECT PATH (NOT USED)"
+        : null;
+
+    /// <summary>
     /// Returns the role label and badges of a supplied certificate in one of the analysis's cross-signed paths (a
     /// cross-signed copy of a CA in the chain and the certificates above it).
     /// </summary>

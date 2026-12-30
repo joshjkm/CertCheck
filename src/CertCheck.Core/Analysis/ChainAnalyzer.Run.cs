@@ -221,11 +221,11 @@ public sealed partial class ChainAnalyzer
             // alternative paths, follow the one that leads to a trusted root, whatever order they were supplied in.
             OsslCertificate? next = null;
             IssuerCheck? nextCheck = null;
+            var below = _path.Skip(1).Count(p => !p.Certificate.Info.IsSelfIssued);
             if (validCandidates.Count > 0)
             {
                 (next, nextCheck) = trustedIssuer is null && validCandidates.Count > 1
-                    ? analyzer.ChooseIssuer(validCandidates, _unique, _used, _publicRoots, _path.Skip(1).Count(p => !p.Certificate.Info.IsSelfIssued),
-                        _now, _search, _cancellationToken)
+                    ? analyzer.ChooseIssuer(validCandidates, _unique, _used, _publicRoots, below, _now, _search, _cancellationToken)
                     : validCandidates[0];
             }
 
@@ -252,6 +252,17 @@ public sealed partial class ChainAnalyzer
                 return false;
             }
 
+            // A root in Mozilla's list issued this one: end there (at the supplied version of it, if any) rather than
+            // follow a cross-signed copy that leads to no better root, e.g. to one nobody sent.
+            if (publicIssuer is not null && next is { Info.IsSelfSigned: false } copy)
+            {
+                var (root, rootCheck) = validCandidates.FirstOrDefault(c => c.Certificate.Info.IsSelfSigned);
+                if (!analyzer.FollowsCopy(copy, root ?? publicIssuer, _unique, _used, _publicRoots, below, _now, _search, _cancellationToken))
+                {
+                    (next, nextCheck) = (root, rootCheck);
+                }
+            }
+
             if (next is not null && nextCheck is not null)
             {
                 ReportIssuerProblems(next, nextCheck);
@@ -261,7 +272,10 @@ public sealed partial class ChainAnalyzer
                 return true;
             }
 
-            ReportWrongIntermediates(wrongCandidates);
+            if (validCandidates.Count == 0)
+            {
+                ReportWrongIntermediates(wrongCandidates);
+            }
 
             // Not trusted here, but issued by a root in Mozilla's list: the chain is complete, and is reported as
             // "root not trusted on this computer" (or distrusted) rather than as a missing intermediate.
@@ -441,6 +455,21 @@ public sealed partial class ChainAnalyzer
                 return;
             }
 
+            // The places in those chains of a CA with this name, and those whose certificate below this one's key signed.
+            var sameName = clientChains.SelectMany(chain => chain.Skip(1).Zip(chain, (ca, issued) => (Ca: ca, Issued: issued, Top: chain[^1])))
+                .Where(link => link.Ca.Info.Subject == info.Subject).ToList();
+            var replaceable = sameName.Where(link => _search.Check(link.Issued, extra.Certificate).SignatureValid).ToList();
+            if (sameName.Count > 0 && replaceable.Count == 0)
+            {
+                _findings.Add(new Finding(Severity.Warning, FindingCode.SameNameDifferentKey,
+                    $"Same name but a different key: {info.DisplayName}",
+                    $"'{info.DisplayName}' (position #{extra.Index + 1}) issued by '{info.IssuerDisplayName}' has the name of a CA in the chain, but its key did " +
+                    $"not sign '{sameName[0].Issued.Info.DisplayName}'. It is another generation of that CA (re-keyed), so no client can use it for this certificate. " +
+                    (_serverSent ? "Remove it from the server's chain file." : "It is not included in exports."),
+                    info.Sha256Fingerprint));
+                return;
+            }
+
             var alternateOf = _path.FirstOrDefault(p => p.Certificate.Info.Subject == info.Subject);
             if (_serverSent && info.IsSelfSigned && alternateOf is { Index: { } usedAt } && extra.Index < usedAt && !alternateOf.Certificate.Info.IsSelfSigned)
             {
@@ -472,11 +501,25 @@ public sealed partial class ChainAnalyzer
                 return;
             }
 
-            if (alternateOf is not null)
+            // The self-signed version of a CA the chain has a cross-signed copy of: the more direct path, for clients that
+            // trust it.
+            if (info.IsSelfSigned && replaceable.FirstOrDefault(link => !link.Ca.Info.IsSelfSigned) is { Ca: { } crossSigned, Top: { } top })
+            {
+                _findings.Add(new Finding(Severity.Info, FindingCode.CrossSignedExtra,
+                    $"Self-signed root of a cross-signed CA: {info.DisplayName}",
+                    $"'{info.DisplayName}' (position #{extra.Index + 1}) is the self-signed root with the same name and key as the cross-signed " +
+                    $"'{crossSigned.Info.DisplayName}' issued by '{crossSigned.Info.IssuerDisplayName}', which the chain goes through to '{top.Info.DisplayName}'. " +
+                    "Clients that trust this root use their own copy of it and stop there; other clients can't use it. " +
+                    (_serverSent ? "Sending it is unnecessary, but it is harmless after the cross-signed copy." : "It is not included in exports."),
+                    info.Sha256Fingerprint));
+                return;
+            }
+
+            if (sameName.Count > 0)
             {
                 _findings.Add(new Finding(Severity.Info, FindingCode.CrossSignedExtra,
                     $"Alternate (cross-signed) CA certificate: {info.DisplayName}",
-                    $"'{info.DisplayName}' issued by '{info.IssuerDisplayName}' is another version of a CA already in the chain. " +
+                    $"'{info.DisplayName}' issued by '{info.IssuerDisplayName}' is another version of a CA already in the chain{(alternateOf is null ? " (or in a cross-signed path)" : string.Empty)}. " +
                     "Clients that trust the root directly do not need it; it can help very old clients.",
                     info.Sha256Fingerprint));
                 return;
@@ -615,6 +658,16 @@ public sealed partial class ChainAnalyzer
                         $"'{copy.IssuerDisplayName}', and the list includes '{crossRoot.Info.DisplayName}'. Firefox, curl, most Linux systems and " +
                         "many API clients build the chain through the cross-signed copy, so they trust it too" +
                         (_serverSent ? "." : " (exports include the cross-signed copy)."), rootFingerprint));
+                }
+                else if (_rootInPublicList == false &&
+                         _crossSigned.FirstOrDefault(p => IsOnlyWayToPublicRoot(p, _path, _includedCrossSigned, _publicRoots)) is { Root: { } publicRoot } way)
+                {
+                    var copy = way.Members[0].Certificate.Info;
+                    _findings.Add(new Finding(Severity.Info, FindingCode.RootNotInPublicList, $"Root not in Mozilla's root list, but an intermediate is cross-signed: {rootName}",
+                        $"This computer trusts '{rootName}', but {_publicRoots!.Description} does not include it. The list does include '{publicRoot.Info.DisplayName}', " +
+                        $"which the cross-signed '{copy.DisplayName}' (position #{way.Members[0].Index + 1}, issued by '{copy.IssuerDisplayName}') leads to. Firefox, curl, " +
+                        "most Linux systems and many API clients use that list, so they trust the certificate only when the server sends that copy" +
+                        (_serverSent ? "." : ", which exports do not include."), rootFingerprint));
                 }
                 else if (_rootInPublicList == false)
                 {

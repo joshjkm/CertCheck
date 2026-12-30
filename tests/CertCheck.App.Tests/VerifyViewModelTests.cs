@@ -353,6 +353,26 @@ public sealed class VerifyViewModelTests : IDisposable
         Assert.Equal(2, PfxBuilder.Read(File.ReadAllBytes(pfx), "Passw0rd!").CaCertificates.Count);
     }
 
+    /// <summary>
+    /// Verifies the labels of a self-signed root whose cross-signed copy is used, and of a CA with another key.
+    /// </summary>
+    [Fact]
+    public async Task UnusedVersionsOfAChainCa_AreLabelledByWhatTheyAre()
+    {
+        var oldRoot = TestPki.Root("CertCheck Old Root CA");
+        var crossSigned = TestPki.Intermediate(oldRoot, "CertCheck Test Root CA", reuseKey: Pki.Root.Key);
+        var rekeyed = TestPki.Intermediate(Pki.Root, "CertCheck Test Issuing CA");
+        using var trust = new InMemoryTrustStore([oldRoot.ToOssl()], "Test trust store");
+        var vm = CreateViewModel(trust: trust);
+        vm.CertificateText = Pki.Leaf.CertPem;
+        vm.ChainText = Pki.Intermediate.CertPem + crossSigned.CertPem + Pki.Root.CertPem + rekeyed.CertPem;
+        vm.KeyText = Pki.Leaf.KeyPem;
+
+        await vm.AnalyzeAsync();
+
+        Assert.Equal(["ROOT CA · DIRECT PATH (NOT USED)", "SAME NAME, DIFFERENT KEY (NOT USED)"], vm.UnusedItems.Select(i => i.RoleLabel));
+    }
+
     /// <summary>Verifies that a cross-signed root is an alternate path, exported after the intermediate.</summary>
     [Fact]
     public async Task CrossSignedRoot_IsShownAsAlternatePathAndExportedAfterTheIntermediate()

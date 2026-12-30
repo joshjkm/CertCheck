@@ -41,6 +41,8 @@ public enum FindingCode
     UnrelatedCertificate,
     /// <summary>Another version of a CA in the chain (e.g. cross-signed), or a certificate above one.</summary>
     CrossSignedExtra,
+    /// <summary>A CA certificate with the name of one in the chain, whose key didn't sign the certificate below it.</summary>
+    SameNameDifferentKey,
     /// <summary>An issuer the chain needs was not supplied and is not a trusted root.</summary>
     MissingIntermediate,
     /// <summary>The chain has more issuers than CertCheck follows, so its root was not reached.</summary>

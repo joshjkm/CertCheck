@@ -535,7 +535,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
             foreach (var unused in analysis.UnusedCertificates.Where(c => !crossSigned.Contains(c.Sha256Fingerprint)))
             {
                 var related = analysis.Findings.Where(f => f.CertificateFingerprint == unused.Sha256Fingerprint).ToList();
-                UnusedItems.Add(ChainItemViewModel.FromCertificate(unused, "NOT PART OF THE CHAIN", related, [], now));
+                UnusedItems.Add(ChainItemViewModel.FromCertificate(unused, ChainItemViewModel.UnusedVersionRole(unused, related) ?? "NOT PART OF THE CHAIN", related, [], now));
             }
 
             BuildKeyComparison(analysis);

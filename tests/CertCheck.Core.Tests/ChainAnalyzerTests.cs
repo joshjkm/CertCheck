@@ -749,6 +749,88 @@ public class ChainAnalyzerTests
         }
     }
 
+    /// <summary>
+    /// Verifies that the self-signed root whose cross-signed copy the chain goes through is described as such, not as help
+    /// for old clients.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UntrustedNewRootAfterItsCopy_IsDescribedAsTheDirectPath(bool serverSent)
+    {
+        using var store = new InMemoryTrustStore([OldRoot.ToOssl()], "Test trust store");
+
+        var analysis = Analyze([Pki.Leaf, Pki.Intermediate, CrossSignedRoot, Pki.Root], trustStore: store,
+            options: new ChainAnalysisOptions { SourceKind = serverSent ? ChainSourceKind.ServerSent : ChainSourceKind.UserSupplied });
+
+        var finding = Assert.Single(analysis.Findings, f => f.CertificateFingerprint == Pki.Root.Sha256);
+        Assert.Equal(FindingCode.CrossSignedExtra, finding.Code);
+        Assert.Equal(Severity.Info, finding.Severity);
+        Assert.StartsWith("Self-signed root", finding.Title);
+        Assert.Contains("'CertCheck Old Root CA'", finding.Detail);
+        Assert.DoesNotContain("very old clients", finding.Detail);
+    }
+
+    /// <summary>
+    /// Verifies that a CA certificate with the name of one in the chain but another key is reported as unusable, whatever
+    /// the order.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void SameNameDifferentKey_IsReportedAsUnusable(bool serverSent, bool first)
+    {
+        var rekeyed = TestPki.Intermediate(Pki.Root, "CertCheck Test Issuing CA");
+        TestCert[] input = first ? [Pki.Leaf, rekeyed, Pki.Intermediate] : [Pki.Leaf, Pki.Intermediate, rekeyed];
+
+        var analysis = Analyze(input, options: new ChainAnalysisOptions { SourceKind = serverSent ? ChainSourceKind.ServerSent : ChainSourceKind.UserSupplied });
+
+        Assert.True(analysis.IsTrusted);
+        var finding = Assert.Single(analysis.Findings, f => f.CertificateFingerprint == rekeyed.Sha256);
+        Assert.Equal(Severity.Warning, finding.Severity);
+        Assert.StartsWith("Same name but a different key", finding.Title);
+        Assert.Contains(serverSent ? "Remove it from the server's chain file" : "not included in exports", finding.Detail);
+        AssertLacks(analysis, FindingCode.CrossSignedExtra);
+    }
+
+    /// <summary>
+    /// Verifies that a self-signed root with the name of the chain's cross-signed CA but another key isn't mistaken for
+    /// its direct root.
+    /// </summary>
+    [Fact]
+    public void SelfSignedRootWithTheNameOfTheCopyButAnotherKey_IsReportedAsUnusable()
+    {
+        var other = TestPki.Root("CertCheck Test Root CA");
+        using var store = new InMemoryTrustStore([OldRoot.ToOssl()], "Test trust store");
+
+        var analysis = Analyze([Pki.Leaf, Pki.Intermediate, other, CrossSignedRoot], options: ServerSent, trustStore: store);
+
+        Assert.StartsWith("Same name but a different key", Assert.Single(analysis.Findings, f => f.CertificateFingerprint == other.Sha256).Title);
+    }
+
+    /// <summary>
+    /// Verifies that a copy issued by another CA with the same name as the chain's issuer is a cross-signed path.
+    /// </summary>
+    [Fact]
+    public void CopyFromAnotherIssuerWithTheSameName_IsACrossSignedPath()
+    {
+        var parent = TestPki.Root("CertCheck Shared Name CA");
+        var otherParent = TestPki.Intermediate(OldRoot, "CertCheck Shared Name CA");
+        var issuing = TestPki.Intermediate(parent, "CertCheck Shared Issuing CA");
+        var copy = TestPki.Intermediate(otherParent, "CertCheck Shared Issuing CA", reuseKey: issuing.Key);
+        var leaf = TestPki.Leaf(issuing, "shared.example.test");
+        using var store = new InMemoryTrustStore([parent.ToOssl(), OldRoot.ToOssl()], "Test trust store");
+
+        var analysis = Analyze([leaf, issuing, copy, otherParent, OldRoot], options: ServerSent, trustStore: store);
+
+        Assert.Equal([leaf.Sha256, issuing.Sha256, parent.Sha256], ChainOf(analysis));
+        var path = Assert.Single(analysis.CrossSignedPaths);
+        Assert.Equal([copy.Sha256, otherParent.Sha256, OldRoot.Sha256], path.Certificates.Select(c => c.Sha256Fingerprint));
+        Assert.Contains("another CA with the same name", Assert.Single(analysis.Findings, f => f.CertificateFingerprint == copy.Sha256).Detail);
+        AssertLacks(analysis, FindingCode.UnrelatedCertificate);
+    }
+
     // ---- Path length limits (Basic Constraints pathlen) ----
 
     /// <summary>

@@ -508,7 +508,8 @@ public sealed partial class ScanViewModel : ViewModelBase
             else
             {
                 findings = analysis.Findings.Where(f => f.CertificateFingerprint == info.Sha256Fingerprint).ToList();
-                role = findings.Any(f => f.Code == FindingCode.CrossSignedExtra) ? "ALTERNATE CA (EXTRA)"
+                role = ChainItemViewModel.UnusedVersionRole(info, findings) is { } versionRole ? versionRole
+                    : findings.Any(f => f.Code == FindingCode.CrossSignedExtra) ? "ALTERNATE CA (EXTRA)"
                     : findings.Any(f => f.Code == FindingCode.DuplicateCertificate) ? "DUPLICATE"
                     : findings.Any(f => f.Title.StartsWith("Not linked", StringComparison.Ordinal)) ? "NOT LINKED (INTERMEDIATE MISSING)"
                     : "NOT PART OF THE CHAIN";
