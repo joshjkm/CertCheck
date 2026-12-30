@@ -782,7 +782,8 @@ public sealed partial class ScanViewModel : ViewModelBase
     /// <summary>
     /// Returns the served chain in the correct order, as exports write it: the certificate, the intermediates, then the
     /// cross-signed copy of the root that clients without that root need (see
-    /// <see cref="ChainAnalysis.IssuerCertificates"/>). No roots.
+    /// <see cref="ChainAnalysis.IssuerCertificates"/>). A cross-signed copy of an intermediate that some clients need is
+    /// kept, since the server sends it. No roots.
     /// </summary>
     private IReadOnlyList<CertificateInfo> CorrectlyOrdered()
     {
@@ -792,7 +793,7 @@ public sealed partial class ScanViewModel : ViewModelBase
         }
 
         var served = _result.ServedCertificates.Select(c => c.Sha256Fingerprint).ToHashSet(StringComparer.Ordinal);
-        return analysis.IssuerCertificates(includeRoot: false).Prepend(analysis.Chain[0].Certificate)
+        return analysis.IssuerCertificates(includeRoot: false, includeOptional: true).Prepend(analysis.Chain[0].Certificate)
             .Where(c => served.Contains(c.Sha256Fingerprint))
             .ToList();
     }

@@ -262,6 +262,12 @@
                 <StackPanel Spacing="4">
                   <CheckBox IsChecked="{Binding IncludeRoot}" IsEnabled="{Binding CanIncludeRoot}"
                             Content="{Binding IncludeRootText}" />
+                  <StackPanel IsVisible="{Binding CanIncludeCrossSigned}">
+                    <CheckBox IsChecked="{Binding IncludeCrossSigned}">
+                      <TextBlock Text="{Binding IncludeCrossSignedText}" TextWrapping="Wrap" />
+                    </CheckBox>
+                    <TextBlock Classes="muted" Text="{Binding IncludeCrossSignedNote}" TextWrapping="Wrap" Margin="28,0,0,4" />
+                  </StackPanel>
                   <CheckBox IsChecked="{Binding WritePemFiles}"
                             Content="Also save PEM files (.crt, .chain.pem, .fullchain.pem) for Apache, nginx and load balancers" />
                 </StackPanel>

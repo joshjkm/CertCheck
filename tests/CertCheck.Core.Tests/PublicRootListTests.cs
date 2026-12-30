@@ -767,7 +767,59 @@ public sealed class PublicRootListTests : IDisposable
         var note = Assert.Single(analysis.Findings, f => f.Code == FindingCode.RootNotInPublicList);
         Assert.Contains("cross-signed", note.Detail);
         Assert.DoesNotContain("so they reject this chain", note.Detail);
-        Assert.False(Assert.Single(analysis.CrossSignedPaths).IsIncluded); // The export rule is unchanged.
+        var path = Assert.Single(analysis.CrossSignedPaths);
+        Assert.False(path.IsIncluded); // Exported only when asked for.
+        Assert.Same(path, analysis.OptionalCrossSignedPath);
+        Assert.Equal([Pki.Intermediate.Sha256], analysis.IssuerCertificates(includeRoot: false).Select(c => c.Sha256Fingerprint));
+    }
+
+    /// <summary>
+    /// Verifies where the optional cross-signed path goes in exports, and what OpenSSL-based clients then make of them.
+    /// </summary>
+    [Fact]
+    public void Analysis_OptionalCrossSignedIntermediate_GoesBeforeTheChainsOwnVersion()
+    {
+        // Private: leaf, issuing, policy, private root. Public: the policy CA cross-signed by a CA below the public root.
+        var privateRoot = TestPki.Root("CertCheck Private Root CA");
+        var policy = TestPki.Intermediate(privateRoot, "CertCheck Policy CA");
+        var issuing = TestPki.Intermediate(policy, "CertCheck Optional Issuing CA");
+        var leaf = TestPki.Leaf(issuing, "optional.example.test");
+        var bridge = TestPki.Intermediate(OtherRoot, "CertCheck Bridge CA");
+        var copy = TestPki.Intermediate(bridge, "CertCheck Policy CA", reuseKey: policy.Key);
+        using var store = new InMemoryTrustStore([privateRoot.ToOssl()], "Test trust store");
+        store.UsePublicRoots(TestBundles.List(OtherRoot));
+
+        var supplied = Analyze(store, null, leaf, issuing, policy, copy, bridge, OtherRoot);
+        var served = Analyze(store, ServerSent, leaf, issuing, policy, copy, bridge);
+
+        TestCert[] export = [issuing, copy, bridge, policy];
+        Assert.Equal(export.Select(c => c.Sha256), supplied.IssuerCertificates(false, includeOptional: true).Select(c => c.Sha256Fingerprint));
+        Assert.Equal([issuing.Sha256, policy.Sha256], supplied.IssuerCertificates(false).Select(c => c.Sha256Fingerprint));
+        Assert.Equal([issuing.Sha256, policy.Sha256, copy.Sha256, bridge.Sha256], // The server's order.
+            served.IssuerCertificates(false, includeOptional: true).Select(c => c.Sha256Fingerprint));
+
+        using var publicOnly = new InMemoryTrustStore([OtherRoot.ToOssl()], "Public client");
+        using var privateOnly = new InMemoryTrustStore([privateRoot.ToOssl()], "Private client");
+        using var both = new InMemoryTrustStore([privateRoot.ToOssl(), OtherRoot.ToOssl()], "Client with both");
+        Assert.True(Analyze(publicOnly, ServerSent, [leaf, .. export]).OpenSslVerified);
+        Assert.True(Analyze(both, ServerSent, [leaf, .. export]).OpenSslVerified);
+        Assert.False(Analyze(privateOnly, ServerSent, [leaf, .. export]).OpenSslVerified);
+        Assert.False(Analyze(publicOnly, ServerSent, leaf, issuing, policy).OpenSslVerified);
+        Assert.False(Analyze(publicOnly, ServerSent, leaf, issuing, policy, copy, bridge).OpenSslVerified); // Why it goes first.
+    }
+
+    /// <summary>Verifies that a copy this computer explicitly distrusts isn't offered for exports.</summary>
+    [Fact]
+    public void Analysis_DistrustedCrossSignedIntermediate_IsNotOffered()
+    {
+        var copy = TestPki.Intermediate(OtherRoot, "CertCheck Test Issuing CA", reuseKey: Pki.Intermediate.Key);
+        using var store = new SystemTrustStore([Pki.Root.ToOssl()], [copy.Sha256], "Test system store", null);
+        store.UsePublicRoots(TestBundles.List(OtherRoot));
+
+        var analysis = Analyze(store, null, Pki.Leaf, Pki.Intermediate, copy);
+
+        Assert.Single(analysis.CrossSignedPaths);
+        Assert.Null(analysis.OptionalCrossSignedPath);
     }
 
     // ---- Helpers ----

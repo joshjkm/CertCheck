@@ -25,7 +25,7 @@ public sealed class RevocationChecker(IRevocationTransport? transport)
     /// <summary>
     /// Checks an analyzed chain and the cross-signed paths clients may use (see
     /// <see cref="ChainAnalysis.CrossSignedPaths"/>): the one that is sent or exported
-    /// (<see cref="CrossSignedPath.IsIncluded"/>) and, for a chain a server sent, every usable one
+    /// (<see cref="CrossSignedPath.IsIncluded"/>) or can include (<see cref="CrossSignedPath.IsOnlyPublicPath"/>) and, for a chain a server sent, every usable one
     /// (<see cref="CrossSignedPath.IsUsable"/>: current and within path length limits).
     /// </summary>
     /// <remarks>
@@ -51,7 +51,7 @@ public sealed class RevocationChecker(IRevocationTransport? transport)
         // Paths that are expired, not yet valid or beyond a path length limit are left out: clients cannot use them,
         // whatever the CA says.
         var used = analysis.CrossSignedPaths
-            .Where(p => p.IsIncluded || (analysis.SourceKind == ChainSourceKind.ServerSent && p.IsUsable))
+            .Where(p => p.IsIncluded || p.IsOnlyPublicPath || (analysis.SourceKind == ChainSourceKind.ServerSent && p.IsUsable))
             .ToList();
         var resolved = analysis.ResolveCrossSignedPaths(supplied, used);
         for (var i = 0; i < used.Count; i++)

@@ -90,6 +90,37 @@ public sealed class ScanViewModelTests
         Assert.Equal("SAME NAME, DIFFERENT KEY (NOT USED)", Assert.Single(vm.ServedItems, i => i.Fingerprint == rekeyed.Sha256).RoleLabel);
     }
 
+    /// <summary>
+    /// Verifies that the corrected chain keeps a served cross-signed intermediate that some clients need, in the server's
+    /// order.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Scan_CrossSignedIntermediateSomeClientsNeed_IsKeptInTheCorrectedChain(bool copyFirst)
+    {
+        var publicRoot = TestPki.Root("CertCheck Public Root CA");
+        var copy = TestPki.Intermediate(publicRoot, "CertCheck Test Issuing CA", reuseKey: Pki.Intermediate.Key);
+        using var trust = Pki.TrustStore();
+        trust.UsePublicRoots(TestBundles.List(publicRoot));
+        using var server = new TestTlsServer(Pki.Leaf, copyFirst ? [copy, Pki.Intermediate] : [Pki.Intermediate, copy]);
+        var vm = CreateViewModel(trust: trust);
+        vm.Target = server.Target;
+        vm.ProbeProtocols = false;
+        vm.CheckRevocation = false;
+        await vm.ScanCommand.ExecuteAsync(null);
+
+        string? chain = null;
+        vm.SendToVerifyHandler = (_, pem) => chain = pem;
+        vm.SendToVerifyCommand.Execute(null);
+
+        Assert.NotNull(chain);
+        var copyAt = chain.IndexOf(copy.CertPem.Trim(), StringComparison.Ordinal);
+        var intermediateAt = chain.IndexOf(Pki.Intermediate.CertPem.Trim(), StringComparison.Ordinal);
+        Assert.True(copyAt >= 0 && intermediateAt >= 0, chain);
+        Assert.Equal(copyFirst, copyAt < intermediateAt);
+    }
+
     /// <summary>Verifies that the trust store's root of a served cross-signed root is shown below it.</summary>
     [Fact]
     public async Task Scan_CrossSignedRootWhoseRootIsNotSent_ShowsThatRootBelowIt()

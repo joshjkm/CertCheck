@@ -599,6 +599,88 @@ public sealed class VerifyViewModelTests : IDisposable
         Assert.False(vm.IsBusy);
     }
 
+    /// <summary>
+    /// Verifies that the cross-signed copy only some clients need is exported when chosen, before the chain's own version,
+    /// and that the choice doesn't carry over to other certificates.
+    /// </summary>
+    [Fact]
+    public async Task IncludeCrossSigned_AddsTheCopyToExportsOnlyWhenChosen()
+    {
+        var publicRoot = TestPki.Root("CertCheck Public Root CA");
+        var copy = TestPki.Intermediate(publicRoot, "CertCheck Test Issuing CA", reuseKey: Pki.Intermediate.Key);
+        using var trust = Pki.TrustStore();
+        trust.UsePublicRoots(TestBundles.List(publicRoot));
+        var vm = CreateViewModel(trust: trust);
+        vm.CertificateText = Pki.Leaf.CertPem;
+        vm.ChainText = Pki.Intermediate.CertPem + copy.CertPem;
+        vm.KeyText = Pki.Leaf.KeyPem;
+        vm.PfxPassword = vm.PfxPasswordConfirm = "Passw0rd!";
+        await vm.AnalyzeAsync();
+
+        Assert.True(vm.CanIncludeCrossSigned);
+        Assert.False(vm.IncludeCrossSigned);
+        Assert.Contains("CertCheck Public Root CA", vm.IncludeCrossSignedText);
+        Assert.Contains("Not exported", vm.CrossSignedItems[0].Badges);
+
+        vm.IncludeCrossSigned = true;
+        Assert.Contains("Included in export", vm.CrossSignedItems[0].Badges);
+        Assert.DoesNotContain("Included in export", vm.CrossSignedItems[1].Badges); // Its root.
+        vm.WritePemFiles = true;
+        await vm.BuildPfxCommand.ExecuteAsync(null);
+
+        Assert.True(vm.ExportSucceeded, vm.ExportMessage);
+        var pfx = Assert.Single(Directory.GetFiles(_temp.Path, "*.pfx", SearchOption.AllDirectories));
+        Assert.Equal(2, PfxBuilder.Read(File.ReadAllBytes(pfx), "Passw0rd!").CaCertificates.Count);
+        var chain = File.ReadAllText(Assert.Single(Directory.GetFiles(_temp.Path, "*.chain.pem", SearchOption.AllDirectories)));
+        var copyAt = chain.IndexOf(copy.CertPem.Trim(), StringComparison.Ordinal);
+        Assert.True(copyAt >= 0 && copyAt < chain.IndexOf(Pki.Intermediate.CertPem.Trim(), StringComparison.Ordinal), chain);
+
+        // Another copy: the choice was about the first one.
+        var other = TestPki.Intermediate(publicRoot, "CertCheck Test Issuing CA", reuseKey: Pki.Intermediate.Key);
+        vm.ChainText = Pki.Intermediate.CertPem + other.CertPem;
+        await vm.AnalyzeAsync();
+        Assert.True(vm.CanIncludeCrossSigned);
+        Assert.False(vm.IncludeCrossSigned);
+
+        vm.ChainText = Pki.Intermediate.CertPem;
+        await vm.AnalyzeAsync();
+        Assert.False(vm.CanIncludeCrossSigned);
+    }
+
+    /// <summary>
+    /// Verifies that a revoked optional copy blocks exports only while it is included.
+    /// </summary>
+    [Fact]
+    public async Task IncludeCrossSigned_RevokedCopy_BlocksExportsOnlyWhileIncluded()
+    {
+        const string crlUrl = "http://crl.test.invalid/optional.crl";
+        var pki = RevocationPki.Instance;
+        var publicRoot = TestPki.Root("CertCheck Public Root CA");
+        var copy = TestPki.Intermediate(publicRoot, pki.Intermediate.Certificate.GetNameInfo(X509NameType.SimpleName, false),
+            reuseKey: pki.Intermediate.Key, crlUrl: crlUrl);
+        var transport = pki.HealthyTransport(out _, out _).AddCrl(crlUrl, TestCrl.Build(publicRoot, [(copy, X509RevocationReason.KeyCompromise)]));
+        using var trust = pki.TrustStore();
+        trust.UsePublicRoots(TestBundles.List(publicRoot));
+        var vm = CreateViewModel(trust: trust, revocation: transport);
+        vm.CertificateText = pki.Leaf.CertPem;
+        vm.ChainText = pki.Intermediate.CertPem + copy.CertPem;
+        vm.KeyText = pki.Leaf.KeyPem;
+        await vm.AnalyzeAsync();
+
+        await vm.CheckRevocationCommand.ExecuteAsync(null);
+
+        Assert.Null(vm.ExportBlockedReason);
+        Assert.Contains("no certificate in the chain has been revoked", vm.FetchStatus);
+        Assert.Equal("Revoked", vm.CrossSignedItems[0].StatusText);
+
+        vm.IncludeCrossSigned = true;
+        Assert.Contains("Untick the option", vm.ExportBlockedReason);
+        Assert.Equal(Severity.Error, vm.Verdict!.Severity);
+
+        vm.IncludeCrossSigned = false;
+        Assert.Null(vm.ExportBlockedReason);
+    }
+
     /// <summary>Verifies that revocation is checked on request, shown on the cards and kept on reanalysis.</summary>
     [Fact]
     public async Task CheckRevocation_ShowsStatusOnCards_AndSurvivesReanalysis()

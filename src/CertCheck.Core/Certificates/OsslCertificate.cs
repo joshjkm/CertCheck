@@ -342,9 +342,7 @@ public sealed class OsslCertificate : IDisposable, IEquatable<OsslCertificate>
 
         var san = Extension(LibCrypto.NID_subject_alt_name);
         var sanEntries = san == 0 ? [] : GeneralNames.Read(san);
-        var aia = ExtensionText(LibCrypto.NID_info_access) ?? string.Empty;
-        var crl = ExtensionText(LibCrypto.NID_crl_distribution_points);
-        var deltaCrl = ExtensionText(LibCrypto.NID_freshest_crl);
+        var access = ExtensionReader.ReadAccessUris(ExtensionValue(LibCrypto.NID_info_access));
 
         var eku = LibCrypto.X509_get_extended_key_usage(_handle);
         // anyExtendedKeyUsage permits server authentication too; UINT32_MAX means there is no EKU extension at all.
@@ -376,14 +374,15 @@ public sealed class OsslCertificate : IDisposable, IEquatable<OsslCertificate>
             KeyUsage = ExtensionText(LibCrypto.NID_key_usage),
             ExtendedKeyUsage = ExtensionText(LibCrypto.NID_ext_key_usage),
             BasicConstraints = ExtensionText(LibCrypto.NID_basic_constraints),
+            IsMarkedAsCa = ExtensionReader.IsCa(ExtensionValue(LibCrypto.NID_basic_constraints)),
             // OpenSSL's long is 64-bit on Linux and macOS: a limit beyond int's range is no limit in practice, not a
             // wrapped one.
             PathLength = LibCrypto.X509_get_pathlen(_handle).Value is var pathLength and >= 0 ? (int)Math.Min(pathLength, int.MaxValue) : null,
             AllowsServerAuthentication = serverAuth,
-            CaIssuerUrls = AiaUrls(aia, "CA Issuers"),
-            OcspUrls = AiaUrls(aia, "OCSP"),
-            CrlUrls = CrlScope.Urls(CrlScope.ParsePoints(crl)).ToList(),
-            DeltaCrlUrls = CrlScope.Urls(CrlScope.ParsePoints(deltaCrl)).ToList(),
+            CaIssuerUrls = access.Where(a => a.Method == ExtensionReader.CaIssuersOid).Select(a => a.Uri).ToList(),
+            OcspUrls = access.Where(a => a.Method == ExtensionReader.OcspOid).Select(a => a.Uri).ToList(),
+            CrlUrls = CrlScope.Urls(CrlScope.ReadPoints(ExtensionValue(LibCrypto.NID_crl_distribution_points))).ToList(),
+            DeltaCrlUrls = CrlScope.Urls(CrlScope.ReadPoints(ExtensionValue(LibCrypto.NID_freshest_crl))).ToList(),
             Sha1Fingerprint = Fingerprint(LibCrypto.EVP_sha1()),
             Sha256Fingerprint = Fingerprint(LibCrypto.EVP_sha256()),
             Pem = WritePem(),
@@ -403,12 +402,24 @@ public sealed class OsslCertificate : IDisposable, IEquatable<OsslCertificate>
         e.Contains("digital envelope routines::invalid digest", StringComparison.OrdinalIgnoreCase) ||
         e.Contains("digital envelope routines::unsupported", StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>Returns the value of an extension as OpenSSL prints it (as in <c>openssl x509 -text</c>).</summary>
+    /// <summary>Returns the encoded value of an extension.</summary>
+    /// <param name="nid">The extension NID.</param>
+    /// <returns>The value (the contents of its OCTET STRING), or null when the certificate doesn't have the extension.</returns>
+    internal byte[]? ExtensionValue(int nid)
+    {
+        var extension = Extension(nid);
+        return extension == 0 ? null : OsslNative.Asn1StringBytes(LibCrypto.X509_EXTENSION_get_data(extension));
+    }
+
+    /// <summary>
+    /// Returns the value of an extension as OpenSSL prints it (as in <c>openssl x509 -text</c>). Only for display: the
+    /// format depends on the OpenSSL version. To act on a value, decode <see cref="ExtensionValue"/>.
+    /// </summary>
     /// <param name="nid">The extension NID.</param>
     /// <returns>
     /// The printed value, or null when the certificate doesn't have the extension or it can't be printed.
     /// </returns>
-    internal string? ExtensionText(int nid)
+    private string? ExtensionText(int nid)
     {
         var extension = Extension(nid);
         if (extension == 0)
@@ -460,16 +471,6 @@ public sealed class OsslCertificate : IDisposable, IEquatable<OsslCertificate>
 
         return MemoryBio.ReadAllText(bio).Replace("\r\n", "\n");
     }
-
-    /// <summary>
-    /// Returns the URIs of one access method ("CA Issuers" or "OCSP") from the printed Authority Information Access
-    /// extension.
-    /// </summary>
-    private static List<string> AiaUrls(string aiaText, string method) =>
-        aiaText.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(line => line.StartsWith(method + " - URI:", StringComparison.OrdinalIgnoreCase))
-            .Select(line => line[(method.Length + " - URI:".Length)..].Trim())
-            .ToList();
 
     /// <summary>Determines whether file content looks like PEM: a BEGIN marker within the first 4 KB.</summary>
     private static bool LooksLikeText(ReadOnlySpan<byte> content)

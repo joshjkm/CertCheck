@@ -165,8 +165,12 @@ expected, never replaces the copy in use. Hover the engine box for its state.
   length limit and the copy leads to a better one. A server that sends the untrusted new root *before* the copy gets a warning,
   because OpenSSL-based clients take the first one and fail. A copy of an intermediate signed by a CA higher up in the
   same chain is followed through the chain to its root. A copy counts as cross-signed when the chain's own issuer didn't
-  sign it, even if both issuers have the same name. A cross-signed copy of an intermediate isn't exported; when only
-  that copy leads to a root in Mozilla's list, CertCheck says which clients need it. On the Scan page, a root the server doesn't send appears
+  sign it, even if both issuers have the same name. A cross-signed copy of an intermediate isn't exported by default. When
+  only that copy leads to a root in Mozilla's list (e.g. the chain ends at a private root), CertCheck says which clients
+  need it, and Verify offers to include it in exports. It then goes before the chain's own version, because OpenSSL-based
+  clients use the first one they are sent; those that trust only the private root then reject the chain. Its revocation is
+  checked too, and a revoked copy blocks exports while the option is on. Scan's corrected chain keeps such a copy when the
+  server sends it, in the server's order. On the Scan page, a root the server doesn't send appears
   directly below the certificate it issued (also for a cross-signed path), ahead of a cross-signed path. An
   "issued by" line connects two cards only when the lower one really issued the upper one.
 * Order: input order vs. correct order (fixed automatically on export); for servers, wrong order is a warning.

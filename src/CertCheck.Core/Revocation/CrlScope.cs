@@ -1,3 +1,6 @@
+using System.Formats.Asn1;
+using CertCheck.Core.Certificates;
+
 namespace CertCheck.Core.Revocation;
 
 /// <summary>
@@ -6,29 +9,19 @@ namespace CertCheck.Core.Revocation;
 /// certificates. A certificate missing from a CRL that was never meant to list it says nothing about that certificate.
 /// </summary>
 /// <remarks>
-/// The extensions are read from OpenSSL's printed form of the CRL's Issuing Distribution Point and of the certificate's
-/// CRL Distribution Points (or Freshest CRL) extension, the same way the certificate's CRL addresses are read:
-/// <code>
-/// Full Name:
-///   URI:http://crl.example/part1.crl
-/// Only User Certificates
-/// Only Some Reasons:
-///   Key Compromise, CA Compromise
-/// </code>
-/// Distribution points in a CRL Distribution Points extension are separated by a blank line in some OpenSSL versions and by
-/// nothing in others. OpenSSL 3.0 also leaves out the line break after the last name, so the next heading follows it
-/// directly: <c>URI:http://crl.example/part1.crlReasons:</c>.
+/// The extensions are the CRL's Issuing Distribution Point and the certificate's (or CRL's) CRL Distribution Points and
+/// Freshest CRL.
 /// </remarks>
 internal static class CrlScope
 {
     /// <summary>
     /// A distribution point: where a CRL is published, and whether it lists only some revocation reasons.
     /// </summary>
-    /// <param name="Names">The full names as OpenSSL prints them, such as <c>URI:http://crl.example/a.crl</c>.</param>
+    /// <param name="Names">The full names with their type, such as <c>URI:http://crl.example/a.crl</c>.</param>
     /// <param name="RelativeName">True when the point is named relative to the CRL issuer instead; such names are not
     /// compared.</param>
-    /// <param name="SomeReasons">True when the point covers only some revocation reasons (<c>Reasons</c> or
-    /// <c>Only Some Reasons</c>).</param>
+    /// <param name="SomeReasons">True when the point covers only some revocation reasons (<c>reasons</c> or
+    /// <c>onlySomeReasons</c>).</param>
     internal sealed record Point(IReadOnlyList<string> Names, bool RelativeName, bool SomeReasons);
 
     /// <summary>A CRL's Issuing Distribution Point.</summary>
@@ -38,31 +31,43 @@ internal static class CrlScope
     /// <param name="OnlyAttributeCertificates">True when the CRL covers only attribute certificates.</param>
     internal sealed record Issuing(Point Point, bool OnlyUserCertificates, bool OnlyCaCertificates, bool OnlyAttributeCertificates);
 
-    /// <summary>Reads a CRL's Issuing Distribution Point.</summary>
-    /// <param name="text">The extension as OpenSSL prints it, or null when the CRL has none.</param>
-    /// <returns>The extension, or null when the CRL has none and so covers every certificate of its issuer.</returns>
-    internal static Issuing? ParseIssuing(string? text)
+    /// <summary>Reads a CRL's Issuing Distribution Point (RFC 5280 §5.2.5).</summary>
+    /// <param name="value">The encoded extension value.</param>
+    /// <returns>The extension, or null when it can't be decoded.</returns>
+    internal static Issuing? ReadIssuing(byte[] value) => ExtensionReader.TryRead(value, reader =>
     {
-        if (string.IsNullOrWhiteSpace(text))
+        var fields = reader.ReadSequence();
+        var (names, relative) = ReadPointName(fields);
+        var userCertificates = ReadFlag(fields, 1);
+        var caCertificates = ReadFlag(fields, 2);
+        var someReasons = Skip(fields, 3);
+        ReadFlag(fields, 4); // indirectCRL
+        var attributeCertificates = ReadFlag(fields, 5);
+        fields.ThrowIfNotEmpty();
+        return new Issuing(new Point(names, relative, someReasons), userCertificates, caCertificates, attributeCertificates);
+    });
+
+    /// <summary>
+    /// Reads a CRL Distribution Points or Freshest CRL extension (RFC 5280 §4.2.1.13, §4.2.1.15).
+    /// </summary>
+    /// <param name="value">The encoded extension value, or null when there is none.</param>
+    /// <returns>The distribution points, in order; empty without the extension or when it can't be decoded.</returns>
+    internal static IReadOnlyList<Point> ReadPoints(byte[]? value) => ExtensionReader.TryRead(value, reader =>
+    {
+        var points = new List<Point>();
+        var sequence = reader.ReadSequence();
+        while (sequence.HasData)
         {
-            return null;
+            var fields = sequence.ReadSequence();
+            var (names, relative) = ReadPointName(fields);
+            var someReasons = Skip(fields, 1);
+            Skip(fields, 2); // cRLIssuer: who signs the CRL, not where it is.
+            fields.ThrowIfNotEmpty();
+            points.Add(new Point(names, relative, someReasons));
         }
 
-        // There is one distribution point, though a blank line may split it when the flags follow the names.
-        var lines = Lines(text);
-        var parts = ParsePoints(lines);
-        var point = new Point(parts.SelectMany(p => p.Names).ToList(), parts.Any(p => p.RelativeName), parts.Any(p => p.SomeReasons));
-        return new Issuing(point,
-            lines.Contains("Only User Certificates"),
-            lines.Contains("Only CA Certificates"),
-            lines.Contains("Only Attribute Certificates"));
-    }
-
-    /// <summary>Reads a certificate's CRL Distribution Points or Freshest CRL extension.</summary>
-    /// <param name="text">The extension as OpenSSL prints it, or null when the certificate has none.</param>
-    /// <returns>The distribution points, in order.</returns>
-    internal static IReadOnlyList<Point> ParsePoints(string? text) =>
-        string.IsNullOrWhiteSpace(text) ? [] : ParsePoints(Lines(text));
+        return points;
+    }) ?? [];
 
     /// <summary>
     /// Returns the addresses the CRLs of <paramref name="points"/> are published at. A URI that names a CRL's issuer is
@@ -70,9 +75,7 @@ internal static class CrlScope
     /// </summary>
     /// <param name="points">The distribution points.</param>
     /// <returns>The URIs, in order.</returns>
-    internal static IEnumerable<string> Urls(IEnumerable<Point> points) => points.SelectMany(p => p.Names)
-        .Where(n => n.StartsWith("URI:", StringComparison.Ordinal))
-        .Select(n => n["URI:".Length..]);
+    internal static IEnumerable<string> Urls(IEnumerable<Point> points) => points.SelectMany(p => ExtensionReader.Uris(p.Names));
 
     /// <summary>Returns why a CRL does not cover a certificate.</summary>
     /// <param name="crl">The CRL's Issuing Distribution Point, or null when it has none.</param>
@@ -125,123 +128,43 @@ internal static class CrlScope
         crl?.Point.SomeReasons == true
         || points.Any(p => p.SomeReasons && p.Names.Contains("URI:" + source, StringComparer.OrdinalIgnoreCase));
 
-    /// <summary>
-    /// The headings and flags that can follow a list of names. One that ends with another comes before it.
-    /// </summary>
-    private static readonly string[] AfterNames =
-    [
-        "Only Some Reasons:", "Reasons:", "CRL Issuer:", "Only User Certificates", "Only CA Certificates", "Only Attribute Certificates", "Indirect CRL",
-    ];
-
-    /// <summary>
-    /// Splits printed text into lines, without trailing white space, and a heading from the name it directly follows.
-    /// </summary>
-    private static List<string> Lines(string text)
+    /// <summary>Reads the optional distributionPoint field: the full names, or whether it has a relative name.</summary>
+    private static (List<string> Names, bool Relative) ReadPointName(AsnReader fields)
     {
-        var lines = new List<string>();
-        foreach (var line in text.Replace("\r\n", "\n").Split('\n').Select(l => l.TrimEnd()))
+        if (!IsNext(fields, 0))
         {
-            var heading = line.Length > 0 && char.IsWhiteSpace(line[0])
-                ? AfterNames.FirstOrDefault(h => line.EndsWith(h, StringComparison.Ordinal))
-                : null;
-            if (heading is null)
-            {
-                lines.Add(line);
-                continue;
-            }
-
-            lines.Add(line[..^heading.Length].TrimEnd());
-            lines.Add(heading);
+            return ([], false);
         }
 
-        return lines;
+        // [0] holds a choice: [0] full names, or [1] a name relative to the CRL issuer.
+        var name = fields.ReadSequence(Tag(0));
+        if (IsNext(name, 0))
+        {
+            return (ExtensionReader.ReadGeneralNames(name.ReadSequence(Tag(0))), false);
+        }
+
+        name.ReadSetOf(skipSortOrderValidation: true, expectedTag: Tag(1));
+        return ([], true);
     }
 
-    /// <summary>
-    /// Returns the place of a heading in a printed distribution point (name, reasons, CRL issuer), or 0 for another line.
-    /// </summary>
-    private static int PlaceOf(string heading) => heading switch
-    {
-        "Full Name:" or "Relative Name:" => 1,
-        "Reasons:" or "Only Some Reasons:" => 2,
-        "CRL Issuer:" => 3,
-        _ => 0,
-    };
+    /// <summary>Reads an optional flag, which is false when absent.</summary>
+    private static bool ReadFlag(AsnReader fields, int tag) => IsNext(fields, tag) && fields.ReadBoolean(Tag(tag));
 
-    /// <summary>
-    /// Parses distribution points from printed lines. A blank line ends a point, and so does a heading that can't follow
-    /// the previous one in the same point.
-    /// </summary>
-    private static List<Point> ParsePoints(List<string> lines)
+    /// <summary>Skips an optional field; returns whether it was there.</summary>
+    private static bool Skip(AsnReader fields, int tag)
     {
-        var points = new List<Point>();
-        var names = new List<string>();
-        bool relative = false, someReasons = false, any = false;
-        string? section = null;
-        var place = 0;
-
-        void Finish()
+        if (!IsNext(fields, tag))
         {
-            if (any)
-            {
-                points.Add(new Point(names, relative, someReasons));
-            }
-
-            names = [];
-            relative = someReasons = any = false;
-            section = null;
-            place = 0;
+            return false;
         }
 
-        foreach (var line in lines)
-        {
-            if (line.Length == 0)
-            {
-                Finish();
-                continue;
-            }
-
-            if (char.IsWhiteSpace(line[0]))
-            {
-                // An indented line under the last heading: a name, a relative name or the reason list.
-                if (section == "Full Name:")
-                {
-                    names.Add(line.Trim());
-                }
-
-                continue;
-            }
-
-            if (PlaceOf(line) is > 0 and var next)
-            {
-                if (next <= place)
-                {
-                    Finish();
-                }
-
-                place = next;
-            }
-
-            section = line;
-            switch (line)
-            {
-                case "Full Name:":
-                    any = true;
-                    break;
-                case "Relative Name:":
-                    any = relative = true;
-                    break;
-                case "Reasons:":
-                case "Only Some Reasons:":
-                    any = someReasons = true;
-                    break;
-                case "CRL Issuer:":
-                    any = true;
-                    break;
-            }
-        }
-
-        Finish();
-        return points;
+        fields.ReadEncodedValue();
+        return true;
     }
+
+    /// <summary>Returns whether the next field has this context-specific tag.</summary>
+    private static bool IsNext(AsnReader fields, int tag) => fields.HasData && fields.PeekTag().HasSameClassAndValue(Tag(tag));
+
+    /// <summary>Returns a context-specific tag.</summary>
+    private static Asn1Tag Tag(int value) => new(TagClass.ContextSpecific, value);
 }

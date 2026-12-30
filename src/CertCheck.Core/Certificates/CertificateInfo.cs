@@ -61,6 +61,11 @@ public sealed record CertificateInfo
     public string? ExtendedKeyUsage { get; init; }
     /// <summary>Gets the Basic Constraints extension as OpenSSL prints it, or null when absent.</summary>
     public string? BasicConstraints { get; init; }
+    /// <summary>
+    /// Gets a value indicating whether the Basic Constraints extension says that this is a CA certificate (CA:TRUE).
+    /// <see cref="IsCertificateAuthority"/> is also true for some certificates without the extension.
+    /// </summary>
+    public bool IsMarkedAsCa { get; init; }
 
     /// <summary>
     /// Gets the Basic Constraints path length limit (pathLenConstraint) of a CA certificate: the most intermediate CA

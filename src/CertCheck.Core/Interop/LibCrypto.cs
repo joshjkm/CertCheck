@@ -912,6 +912,10 @@ internal static unsafe partial class LibCrypto
     /// <param name="extension">The <c>X509_EXTENSION*</c>.</param>
     /// <returns>An <c>ASN1_OBJECT*</c> borrowed from the extension.</returns>
     [LibraryImport(Lib)] internal static partial nint X509_EXTENSION_get_object(nint extension);
+    /// <summary>Returns the encoded value of an extension.</summary>
+    /// <param name="extension">The <c>X509_EXTENSION*</c>.</param>
+    /// <returns>An <c>ASN1_OCTET_STRING*</c> borrowed from the extension.</returns>
+    [LibraryImport(Lib)] internal static partial nint X509_EXTENSION_get_data(nint extension);
     /// <summary>Returns whether an extension is marked critical.</summary>
     /// <param name="extension">The <c>X509_EXTENSION*</c>.</param>
     /// <returns>1 when critical, otherwise 0.</returns>

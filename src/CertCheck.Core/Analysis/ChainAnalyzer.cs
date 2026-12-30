@@ -759,7 +759,7 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
                             : IsOnlyWayToPublicRoot(alternate, path, included, publicRoots)
                                 ? $"Mozilla's list does not have the chain's root '{path[^1].Certificate.Info.DisplayName}', so clients that use it " +
                                   "(e.g. Firefox, curl and most Linux systems) trust this certificate only through this copy. " +
-                                  (serverSent ? "Keep sending it if such clients connect. " : "It is not included in exports: add it to the server's chain file if such clients connect. ") +
+                                  (serverSent ? "Keep sending it if such clients connect. " : "It is not included in exports unless you choose that option, for when such clients connect. ") +
                                   "Clients that don't try other paths (e.g. OpenSSL-based ones such as curl) use whichever version the server sends first."
                             : serverSent ? "It is not needed." : "It is not included in exports.";
             findings.Add(new Finding(useless && serverSent && !alternate.IsIncluded ? Severity.Warning : Severity.Info, FindingCode.CrossSignedExtra,
@@ -959,7 +959,7 @@ public sealed partial class ChainAnalyzer(ITrustStore trustStore)
 
         if (role == ChainRole.EndEntity)
         {
-            if (chainLength > 1 && info.BasicConstraints?.Contains("CA:TRUE", StringComparison.OrdinalIgnoreCase) == true)
+            if (chainLength > 1 && info.IsMarkedAsCa)
             {
                 list.Add(new Finding(Severity.Warning, FindingCode.LeafIsCa, "Server certificate is a CA certificate",
                     "The end-entity certificate has Basic Constraints CA:TRUE. Server certificates should be CA:FALSE.", fp));

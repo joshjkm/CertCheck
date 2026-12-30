@@ -322,26 +322,25 @@ internal static unsafe class CrlEvaluator
                 return Fail($"The CRL has a critical extension CertCheck doesn't support ({unsupported}), so it can't be relied on");
             }
 
-            var issuingPoint = ExtensionText(crl, LibCrypto.NID_issuing_distribution_point);
-            if (issuingPoint == string.Empty)
+            var issuingPoint = ExtensionValue(crl, LibCrypto.NID_issuing_distribution_point);
+            var scope = issuingPoint is null ? null : CrlScope.ReadIssuing(issuingPoint);
+            if (issuingPoint is not null && scope is null)
             {
                 return Fail("The CRL's Issuing Distribution Point extension can't be read");
             }
 
             // The pointers to this CRL: the certificate's CRL Distribution Points, plus for a delta CRL the Freshest CRL
             // of the certificate and of the complete CRL.
-            var scope = CrlScope.ParseIssuing(issuingPoint);
-            var points = CrlScope.ParsePoints(certificate.ExtensionText(LibCrypto.NID_crl_distribution_points));
+            var points = CrlScope.ReadPoints(certificate.ExtensionValue(LibCrypto.NID_crl_distribution_points));
             if (method == RevocationMethod.DeltaCrl)
             {
-                points = [.. points, .. CrlScope.ParsePoints(certificate.ExtensionText(LibCrypto.NID_freshest_crl)), .. baseCrl?.FreshestCrl ?? []];
+                points = [.. points, .. CrlScope.ReadPoints(certificate.ExtensionValue(LibCrypto.NID_freshest_crl)), .. baseCrl?.FreshestCrl ?? []];
             }
 
             // Where this CRL says its delta CRL is (RFC 5280 §5.2.6).
-            var freshest = CrlScope.ParsePoints(ExtensionText(crl, LibCrypto.NID_freshest_crl));
+            var freshest = CrlScope.ReadPoints(ExtensionValue(crl, LibCrypto.NID_freshest_crl));
 
-            var isCa = certificate.Info.BasicConstraints?.StartsWith("CA:TRUE", StringComparison.Ordinal) == true;
-            if (CrlScope.OutOfScope(scope, points, isCa) is { } outOfScope)
+            if (CrlScope.OutOfScope(scope, points, certificate.Info.IsMarkedAsCa) is { } outOfScope)
             {
                 return Fail(outOfScope);
             }
@@ -441,20 +440,12 @@ internal static unsafe class CrlEvaluator
         }
     }
 
-    /// <summary>
-    /// Returns a CRL extension as OpenSSL prints it; null when the CRL lacks it, empty when it cannot be printed.
-    /// </summary>
-    private static string? ExtensionText(X509CrlHandle crl, int nid)
+    /// <summary>Returns the encoded value of a CRL extension, or null when the CRL lacks it.</summary>
+    private static byte[]? ExtensionValue(X509CrlHandle crl, int nid)
     {
         var location = LibCrypto.X509_CRL_get_ext_by_NID(crl, nid, -1);
         var extension = location < 0 ? 0 : LibCrypto.X509_CRL_get_ext(crl, location);
-        if (extension == 0)
-        {
-            return null;
-        }
-
-        var text = MemoryBio.Capture(bio => LibCrypto.X509V3_EXT_print(bio, extension, new CULong(0), 0));
-        return string.IsNullOrWhiteSpace(text) ? string.Empty : text;
+        return extension == 0 ? null : OsslNative.Asn1StringBytes(LibCrypto.X509_EXTENSION_get_data(extension));
     }
 
     /// <summary>

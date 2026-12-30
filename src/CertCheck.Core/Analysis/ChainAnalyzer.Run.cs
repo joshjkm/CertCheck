@@ -103,6 +103,7 @@ public sealed partial class ChainAnalyzer
                     IsCurrent = p.NotCurrent is null,
                     ExceedsPathLength = p.TooLong is not null,
                     IsIncluded = p.IsIncluded,
+                    IsOnlyPublicPath = IsOnlyWayToPublicRoot(p, _path, _includedCrossSigned, _publicRoots) && !p.Through.Any(TrustStore.IsDistrusted),
                 }).ToList(),
                 Missing = _missing,
                 KeyMatch = _keyMatch,
@@ -667,7 +668,7 @@ public sealed partial class ChainAnalyzer
                         $"This computer trusts '{rootName}', but {_publicRoots!.Description} does not include it. The list does include '{publicRoot.Info.DisplayName}', " +
                         $"which the cross-signed '{copy.DisplayName}' (position #{way.Members[0].Index + 1}, issued by '{copy.IssuerDisplayName}') leads to. Firefox, curl, " +
                         "most Linux systems and many API clients use that list, so they trust the certificate only when the server sends that copy" +
-                        (_serverSent ? "." : ", which exports do not include."), rootFingerprint));
+                        (_serverSent ? "." : ", which exports include only when you choose that option."), rootFingerprint));
                 }
                 else if (_rootInPublicList == false)
                 {

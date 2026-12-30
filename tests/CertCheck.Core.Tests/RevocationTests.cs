@@ -784,13 +784,10 @@ public class RevocationTests
     [Fact]
     public void CrlIssuerUri_IsNotADownloadAddress()
     {
-        static byte[] Tlv(byte tag, params byte[][] content) => [tag, (byte)content.Sum(c => c.Length), .. content.SelectMany(c => c)];
-        static byte[] Uri(string uri) => Tlv(0x86, System.Text.Encoding.ASCII.GetBytes(uri));
-
         // Two distribution points: one with two addresses and a CRL issuer, one with only a CRL issuer.
-        var points = Tlv(0x30,
-            Tlv(0x30, Tlv(0xA0, Tlv(0xA0, Uri("http://a.test/1.crl"), Uri("ldap://a.test/1"))), Tlv(0xA2, Uri("http://issuer.test/x"))),
-            Tlv(0x30, Tlv(0xA2, Uri("http://issuer.test/y"))));
+        var points = Der(0x30,
+            Der(0x30, PointName(Uri("http://a.test/1.crl"), Uri("ldap://a.test/1")), Der(0xA2, Uri("http://issuer.test/x"))),
+            Der(0x30, Der(0xA2, Uri("http://issuer.test/y"))));
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest("CN=crl-issuer.example.test", key, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509Extension("2.5.29.31", points, false));
@@ -803,92 +800,100 @@ public class RevocationTests
     }
 
     /// <summary>
-    /// Verifies that OpenSSL's printed distribution points are parsed and used to judge which certificates and reasons
-    /// a CRL covers.
+    /// Verifies that distribution points are decoded and used to judge which certificates and reasons a CRL covers.
     /// </summary>
     [Fact]
-    public void CrlScopeText_IsParsed()
+    public void CrlScope_IsDecoded()
     {
-        var points = CrlScope.ParsePoints("""
-            Full Name:
-              URI:http://a.test/1.crl
-              URI:ldap://a.test/cn=1
+        var points = CrlScope.ReadPoints(Der(0x30,
+            Der(0x30, PointName(Uri("http://a.test/1.crl"), Uri("ldap://a.test/cn=1"))),
+            Der(0x30, PointName(Uri("http://b.test/1.crl")), [0x81, 2, 6, 0x40], Der(0xA2, Der(0xA4, new X500DistinguishedName("CN=Other").RawData))),
+            Der(0x30, Der(0xA2, Uri("http://issuer.test/x"))),
+            Der(0x30, Der(0xA0, Der(0xA1, Der(0x30, [0x06, 3, 0x55, 4, 3], [0x0C, 1, (byte)'r']))))));
+        var issuing = CrlScope.ReadIssuing(Der(0x30, PointName(Uri("HTTP://B.test/1.crl")), [0x81, 1, 0xFF], [0x83, 2, 5, 0x60]));
 
-            Full Name:
-              URI:http://b.test/1.crl
-            Reasons:
-              Key Compromise
-            CRL Issuer:
-              DirName:CN = Other
-            """);
-        var issuing = CrlScope.ParseIssuing("""
-            Full Name:
-              URI:HTTP://B.test/1.crl
-            Only User Certificates
-            Only Some Reasons:
-              Key Compromise, CA Compromise
-            """);
-
-        Assert.Equal(2, points.Count);
+        Assert.Equal(4, points.Count);
         Assert.Equal(["URI:http://a.test/1.crl", "URI:ldap://a.test/cn=1"], points[0].Names);
-        Assert.False(points[0].SomeReasons);
         Assert.Equal(["URI:http://b.test/1.crl"], points[1].Names);
-        Assert.True(points[1].SomeReasons);
+        Assert.Equal([false, true, false, false], points.Select(p => p.SomeReasons));
+        Assert.Equal([false, false, false, true], points.Select(p => p.RelativeName));
+        Assert.Equal(["http://a.test/1.crl", "ldap://a.test/cn=1", "http://b.test/1.crl"], CrlScope.Urls(points)); // Not the CRL issuer.
         Assert.NotNull(issuing);
         Assert.True(issuing.OnlyUserCertificates);
         Assert.False(issuing.OnlyCaCertificates);
+        Assert.False(issuing.OnlyAttributeCertificates);
         Assert.True(issuing.Point.SomeReasons);
+        points = points.Take(2).ToList();
         Assert.Null(CrlScope.OutOfScope(issuing, points, certificateIsCa: false));
         Assert.NotNull(CrlScope.OutOfScope(issuing, points.Take(1).ToList(), certificateIsCa: false));
         Assert.True(CrlScope.CoversOnlySomeReasons(null, points, "http://b.test/1.crl"));
         Assert.False(CrlScope.CoversOnlySomeReasons(null, points, "http://a.test/1.crl"));
-        Assert.Null(CrlScope.ParseIssuing(null));
     }
 
     /// <summary>
-    /// Verifies that distribution points are read as OpenSSL 3.0 prints them: a heading directly after the last name, and no
-    /// blank line between points.
+    /// Verifies that names other than URIs can be compared, and that a name can't add a line or a second name.
     /// </summary>
     [Fact]
-    public void CrlScopeText_FromOpenSsl30_IsParsed()
+    public void CrlScope_NamesOfEveryType_AreRead()
     {
-        var points = CrlScope.ParsePoints("""
-            Full Name:
-              URI:http://a.test/1.crl
-              URI:ldap://a.test/cn=1Reasons:
-              Key Compromise
-            CRL Issuer:
-              DirName:CN = Other
-            CRL Issuer:
-              URI:http://issuer.test/x
-            Full Name:
-              URI:http://b.test/1.crlCRL Issuer:
-              URI:http://issuer.test/y
-            Full Name:
-              URI:http://c.test/1.crl
-            """);
-        var issuing = CrlScope.ParseIssuing("""
-            Full Name:
-              URI:http://a.test/1.crlOnly CA Certificates
-            Only Some Reasons:
-              Key Compromise
-            """);
-        var someReasons = CrlScope.ParseIssuing("""
-            Full Name:
-              URI:http://a.test/1.crlOnly Some Reasons:
-              Key Compromise
-            """);
+        var name = new X500DistinguishedName("CN=Example CA");
+        var point = Assert.Single(CrlScope.ReadPoints(Der(0x30, Der(0x30,
+            PointName(Der(0xA4, name.RawData), [0x87, 4, 192, 0, 2, 1], Uri(" http://a.test/1.crl\nURI:http://b.test/ "), Uri(""))))));
 
-        Assert.Equal(["http://a.test/1.crl", "ldap://a.test/cn=1", "http://b.test/1.crl", "http://c.test/1.crl"], CrlScope.Urls(points));
-        Assert.Equal([2, 0, 1, 1], points.Select(p => p.Names.Count));
-        Assert.Equal([true, false, false, false], points.Select(p => p.SomeReasons));
-        Assert.NotNull(issuing);
-        Assert.True(issuing.OnlyCaCertificates);
-        Assert.True(issuing.Point.SomeReasons);
-        Assert.Equal(["URI:http://a.test/1.crl"], issuing.Point.Names);
-        Assert.True(someReasons!.Point.SomeReasons);
-        Assert.Equal(["URI:http://a.test/1.crl"], someReasons.Point.Names);
+        Assert.Equal(["DirName:CN=Example CA", "Name [7]:8704C0000201", "URI:http://a.test/1.crl.URI:http://b.test/", "URI:"], point.Names);
+        Assert.Equal(["http://a.test/1.crl.URI:http://b.test/"], CrlScope.Urls([point]));
     }
+
+    /// <summary>Verifies that damaged extension values are reported as unreadable instead of throwing.</summary>
+    [Fact]
+    public void DamagedExtensionValues_AreUnreadable()
+    {
+        byte[] whole = Der(0x30, Der(0x30, PointName(Uri("http://a.test/1.crl"))));
+        byte[][] damaged = [[], [0x30], whole[..^1], [0x04, 1, 0], Der(0x30, [0x02, 1, 0]), Der(0x30, Der(0x30, [0x85, 1, 0])), Der(0x30, Der(0x30, PointName([0x0C, 1, 65])))];
+
+        Assert.Single(CrlScope.ReadPoints(whole));
+        Assert.Empty(CrlScope.ReadPoints(null));
+        foreach (var value in damaged)
+        {
+            Assert.Empty(CrlScope.ReadPoints(value));
+            Assert.Null(CrlScope.ReadIssuing(value));
+            Assert.Empty(ExtensionReader.ReadAccessUris(value));
+            Assert.False(ExtensionReader.IsCa(value));
+        }
+    }
+
+    /// <summary>Verifies that Authority Information Access and Basic Constraints values are decoded.</summary>
+    [Fact]
+    public void AccessUrisAndBasicConstraints_AreDecoded()
+    {
+        byte[] ocsp = [0x06, 8, 0x2B, 6, 1, 5, 5, 7, 0x30, 1], issuers = [0x06, 8, 0x2B, 6, 1, 5, 5, 7, 0x30, 2];
+
+        Assert.Equal([(ExtensionReader.OcspOid, "http://ocsp.test/"), (ExtensionReader.CaIssuersOid, "http://aia.test/ca.crt")],
+            ExtensionReader.ReadAccessUris(Der(0x30, Der(0x30, ocsp, Uri("http://ocsp.test/")), Der(0x30, issuers, Der(0xA4, new X500DistinguishedName("CN=x").RawData)),
+                Der(0x30, issuers, Uri("http://aia.test/ca.crt")))));
+        Assert.True(ExtensionReader.IsCa([0x30, 6, 1, 1, 0xFF, 2, 1, 0]));
+        Assert.False(ExtensionReader.IsCa([0x30, 0]));
+        Assert.False(ExtensionReader.IsCa([0x30, 3, 1, 1, 0]));
+        Assert.False(ExtensionReader.IsCa(null));
+        using var intermediate = Pki.Intermediate.ToOssl();
+        using var leaf = Pki.Leaf.ToOssl();
+        Assert.True(intermediate.Info.IsMarkedAsCa);
+        Assert.False(leaf.Info.IsMarkedAsCa);
+    }
+
+    /// <summary>Encodes a DER value shorter than 256 bytes.</summary>
+    private static byte[] Der(byte tag, params byte[][] content)
+    {
+        var length = content.Sum(c => c.Length);
+        Assert.InRange(length, 0, 255);
+        return [tag, .. length < 128 ? new[] { (byte)length } : [0x81, (byte)length], .. content.SelectMany(c => c)];
+    }
+
+    /// <summary>Encodes a general name that is a URI.</summary>
+    private static byte[] Uri(string uri) => Der(0x86, System.Text.Encoding.ASCII.GetBytes(uri));
+
+    /// <summary>Encodes a distributionPoint field with full names.</summary>
+    private static byte[] PointName(params byte[][] names) => Der(0xA0, Der(0xA0, names));
 
     /// <summary>
     /// Verifies that a certificate on hold is reported as revoked, with the finding saying it is on hold.

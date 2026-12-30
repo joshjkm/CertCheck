@@ -642,6 +642,13 @@ public sealed record CrossSignedPath
     /// root this computer trusts when the chain's own root isn't in Mozilla's list. At most one path has it.
     /// </summary>
     public required bool IsIncluded { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether this is a usable copy of an intermediate, and clients that use Mozilla's root list
+    /// can trust the certificate only through it: it leads to a root in the list, which the chain and the included path
+    /// don't. It is exported only when asked for (see <see cref="ChainAnalysis.OptionalCrossSignedPath"/>).
+    /// </summary>
+    public bool IsOnlyPublicPath { get; init; }
 }
 
 /// <summary>Result of comparing a private key with the end-entity certificate.</summary>
@@ -754,6 +761,12 @@ public sealed record ChainAnalysis
     public CrossSignedPath? IncludedCrossSignedPath => CrossSignedPaths.FirstOrDefault(p => p.IsIncluded);
 
     /// <summary>
+    /// Gets the cross-signed path that <see cref="IssuerCertificates"/> adds only when asked to (see
+    /// <see cref="CrossSignedPath.IsOnlyPublicPath"/>), or null when there is none.
+    /// </summary>
+    public CrossSignedPath? OptionalCrossSignedPath => CrossSignedPaths.FirstOrDefault(p => p.IsOnlyPublicPath);
+
+    /// <summary>
     /// Gets the root <see cref="IssuerCertificates"/> adds when asked to include it: the self-signed root of the
     /// included cross-signed path, which issued the certificate before it, otherwise the root the chain ends at. Null
     /// when the chain doesn't end at a root.
@@ -769,13 +782,24 @@ public sealed record ChainAnalysis
     /// <see cref="CrossSignedPath.IsIncluded"/>), then, with <paramref name="includeRoot"/>, <see cref="ExportRoot"/>.
     /// </summary>
     /// <param name="includeRoot">True to add <see cref="ExportRoot"/> at the end.</param>
-    /// <returns>The issuer certificates, each followed by its issuer.</returns>
-    public IReadOnlyList<CertificateInfo> IssuerCertificates(bool includeRoot)
+    /// <param name="includeOptional">
+    /// True to add <see cref="OptionalCrossSignedPath"/>, without its root. It goes ahead of the chain's own version of the
+    /// intermediate, because clients that don't try other paths (OpenSSL-based ones) use the first version they are sent;
+    /// for a chain a server sent, the server's order of the two is kept.
+    /// </param>
+    /// <returns>The issuer certificates. Each is followed by its issuer, except where one of the paths ends.</returns>
+    public IReadOnlyList<CertificateInfo> IssuerCertificates(bool includeRoot, bool includeOptional = false)
     {
         var list = Chain.Skip(1).Where(e => e.Role != ChainRole.Root).Select(e => e.Certificate).ToList();
+        if (includeOptional && OptionalCrossSignedPath is { } optional)
+        {
+            var first = SourceKind != ChainSourceKind.ServerSent || optional.ProvidedIndices[0] < Chain[optional.ChainIndex].ProvidedIndex;
+            list.InsertRange(first ? optional.ChainIndex - 1 : list.Count, optional.Certificates.Where(c => !c.IsSelfSigned));
+        }
+
         if (IncludedCrossSignedPath is { } crossSigned)
         {
-            list.AddRange(crossSigned.Certificates.Where(c => !c.IsSelfSigned));
+            list.AddRange(crossSigned.Certificates.Where(c => !c.IsSelfSigned && list.All(l => l.Sha256Fingerprint != c.Sha256Fingerprint)));
         }
 
         if (includeRoot && ExportRoot is { } root)

@@ -215,6 +215,30 @@ public sealed partial class VerifyViewModel : ViewModelBase
     /// <see cref="ChainAnalysis.ExportRoot"/>).
     /// </summary>
     [ObservableProperty] private string _includeRootText = DefaultIncludeRootText;
+    /// <summary>
+    /// Gets or sets a value indicating whether exports include the cross-signed copy of an intermediate that only some
+    /// clients need (see <see cref="ChainAnalysis.OptionalCrossSignedPath"/>).
+    /// </summary>
+    [ObservableProperty] private bool _includeCrossSigned;
+    /// <summary>Gets or sets a value indicating whether there is such a copy.</summary>
+    [ObservableProperty] private bool _canIncludeCrossSigned;
+    /// <summary>Gets or sets the text of that option, naming the copy.</summary>
+    [ObservableProperty] private string _includeCrossSignedText = string.Empty;
+    /// <summary>Gets or sets what the option means for clients that don't have the copy's root.</summary>
+    [ObservableProperty] private string _includeCrossSignedNote = string.Empty;
+
+    /// <summary>The fingerprint of the copy the option is about, or null without one.</summary>
+    private string? _optionalCopy;
+
+    /// <summary>Shows what exports include now, and whether that blocks them (e.g. a revoked copy).</summary>
+    partial void OnIncludeCrossSignedChanged(bool value)
+    {
+        if (_lastOutcome is { Analysis.OptionalCrossSignedPath: not null } outcome)
+        {
+            Apply(outcome);
+        }
+    }
+
     /// <summary>Gets or sets the chosen PFX encryption.</summary>
     [ObservableProperty] private ChoiceOption<PfxCompatibility> _selectedCompatibility;
     /// <summary>Gets or sets the folder the PFX is saved in.</summary>
@@ -429,6 +453,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
         _analysis = outcome.Analysis;
         _lastOutcome = outcome;
         InputSummary = outcome.Summary;
+        UpdateCrossSignedOption(outcome.Analysis);
         var now = DateTimeOffset.UtcNow;
 
         var revocation = CurrentRevocation(outcome.Analysis);
@@ -503,7 +528,9 @@ public sealed partial class VerifyViewModel : ViewModelBase
             foreach (var path in analysis.CrossSignedPaths)
             {
                 string ExportBadge(CertificateInfo certificate) =>
-                    !path.IsIncluded
+                    IncludeCrossSigned && ReferenceEquals(path, analysis.OptionalCrossSignedPath) && !certificate.IsSelfSigned &&
+                    path.Certificates.Any(c => c.Sha256Fingerprint == certificate.Sha256Fingerprint) ? "Included in export"
+                    : !path.IsIncluded
                         ? !path.IsCurrent ? "Not exported (path not currently valid)"
                         : path.ExceedsPathLength ? "Not exported (path length limit exceeded)"
                         : "Not exported"
@@ -603,7 +630,8 @@ public sealed partial class VerifyViewModel : ViewModelBase
 
         var leaf = analysis.Chain[0].Certificate.Sha256Fingerprint;
         var places = analysis.Chain.Select(e => (e.Certificate, CrossSigned: false))
-            .Concat((analysis.IncludedCrossSignedPath?.Certificates ?? []).Select(c => (Certificate: c, CrossSigned: true)));
+            .Concat((analysis.IncludedCrossSignedPath?.Certificates ?? []).Select(c => (Certificate: c, CrossSigned: true)))
+            .Concat((IncludeCrossSigned ? analysis.OptionalCrossSignedPath?.Certificates ?? [] : []).Select(c => (Certificate: c, CrossSigned: true)));
         var list = new List<RevocationResult>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (certificate, crossSigned) in places)
@@ -626,6 +654,28 @@ public sealed partial class VerifyViewModel : ViewModelBase
         }
 
         return list;
+    }
+
+    /// <summary>
+    /// Offers to include the cross-signed copy of an intermediate that only some clients need, unticked when it is another
+    /// copy than before.
+    /// </summary>
+    private void UpdateCrossSignedOption(ChainAnalysis? analysis)
+    {
+        var path = analysis?.OptionalCrossSignedPath;
+        var copy = path?.Certificates[0];
+        if (copy?.Sha256Fingerprint != _optionalCopy)
+        {
+            _optionalCopy = copy?.Sha256Fingerprint;
+            IncludeCrossSigned = false;
+        }
+
+        CanIncludeCrossSigned = copy is not null;
+        IncludeCrossSignedText = copy is null ? string.Empty
+            : $"Include '{copy.DisplayName}' cross-signed by '{copy.IssuerDisplayName}', for clients that use Mozilla's root list (Firefox, curl, most Linux systems)";
+        IncludeCrossSignedNote = copy is null ? string.Empty
+            : $"It is placed before the version that leads to '{analysis!.Chain[^1].Certificate.DisplayName}'. Clients that trust only that root and don't try " +
+              "other paths (OpenSSL-based ones) then reject the chain.";
     }
 
     /// <summary>
@@ -662,7 +712,10 @@ public sealed partial class VerifyViewModel : ViewModelBase
         }
         else if (revocation.FirstOrDefault(r => r.Status == RevocationStatus.Revoked && r.IsCrossSigned) is { } revokedCopy)
         {
-            reason = $"The cross-signed certificate '{revokedCopy.Name}' has been revoked by its CA, and exports would include it. Remove it from the chain first.";
+            reason = $"The cross-signed certificate '{revokedCopy.Name}' has been revoked by its CA, and exports would include it. " +
+                     (analysis.OptionalCrossSignedPath?.Certificates.Any(c => c.Sha256Fingerprint == revokedCopy.Fingerprint) == true
+                         ? "Untick the option to include it first."
+                         : "Remove it from the chain first.");
         }
         else if (analysis.Missing is not null)
         {
@@ -722,6 +775,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
         FetchStatus = null;
         InputSummary = "Nothing supplied yet";
         ExportBlockedReason = "Paste the certificate and private key first.";
+        UpdateCrossSignedOption(null);
         CanIncludeRoot = false;
         IncludeRoot = false;
         IncludeRootText = DefaultIncludeRootText;
@@ -990,13 +1044,14 @@ public sealed partial class VerifyViewModel : ViewModelBase
         var status = FetchStatus = "Asking the certificate authorities whether any certificate has been revoked (OCSP / CRL)…";
         try
         {
-            var report = await Task.Run(async () =>
+            var (report, optional) = await Task.Run(async () =>
             {
                 // Analyzed with the key, like the analysis shown: the key decides the end-entity certificate, and so
                 // the chain and the exported cross-signed path.
                 using var parsed = InputParser.Parse(snapshot.Certificate, snapshot.Chain, snapshot.Key, snapshot.Passphrase);
                 var analysis = new ChainAnalyzer(trustStore).Analyze(parsed.Certificates, parsed.PrivateKey, cancellationToken: cancellationToken);
-                return await new RevocationChecker(_revocationTransport).CheckAsync(analysis, parsed.Certificates, cancellationToken: cancellationToken);
+                return (await new RevocationChecker(_revocationTransport).CheckAsync(analysis, parsed.Certificates, cancellationToken: cancellationToken),
+                    analysis.OptionalCrossSignedPath?.Certificates.Select(c => c.Sha256Fingerprint).ToHashSet(StringComparer.Ordinal) ?? []);
             }, cancellationToken);
 
             if (Replaced())
@@ -1011,7 +1066,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
             }
 
             FetchStatus = SameCertificatesAndKey(snapshot)
-                ? DescribeRevocation(results)
+                ? DescribeRevocation(results.Where(r => IncludeCrossSigned || !r.IsCrossSigned || !optional.Contains(r.Fingerprint)).ToList())
                 : "The certificates changed while revocation was being checked. Check again.";
             if (_lastOutcome is not null)
             {
@@ -1074,7 +1129,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
 
     /// <summary>
     /// Copies the chain to the clipboard in PEM form, in the order exports write it (the certificate first), with the
-    /// root when <see cref="IncludeRoot"/> is on.
+    /// root when <see cref="IncludeRoot"/> is on and the optional cross-signed copy when <see cref="IncludeCrossSigned"/> is.
     /// </summary>
     [RelayCommand]
     private async Task CopyChainAsync()
@@ -1084,7 +1139,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
             return;
         }
 
-        var certificates = _analysis.IssuerCertificates(IncludeRoot).Prepend(_analysis.Chain[0].Certificate);
+        var certificates = _analysis.IssuerCertificates(IncludeRoot, IncludeCrossSigned).Prepend(_analysis.Chain[0].Certificate);
         FetchStatus = await _platform.TryCopyTextAsync(CertificateExporter.ToPemBundle(certificates),
             "Chain copied to the clipboard in the correct order (certificate first).");
     }
@@ -1158,6 +1213,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
         var password = PfxPassword;
         var friendlyName = FriendlyName.Trim();
         var includeRoot = IncludeRoot;
+        var includeCrossSigned = IncludeCrossSigned;
         var compatibility = SelectedCompatibility.Value;
         var folder = string.IsNullOrWhiteSpace(OutputFolder) ? AppSettings.DefaultOutputFolder : OutputFolder.Trim();
         var writePem = WritePemFiles;
@@ -1169,7 +1225,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
         ExportMessage = null;
         try
         {
-            var result = await Task.Run(() => Export(snapshot, trustStore, password, friendlyName, includeRoot, compatibility, folder, writePem, time));
+            var result = await Task.Run(() => Export(snapshot, trustStore, password, friendlyName, includeRoot, includeCrossSigned, compatibility, folder, writePem, time));
             ExportSucceeded = true;
             LastExportFolder = result.Folder;
             ExportMessage = $"Saved {Path.GetFileName(result.PfxPath)} — contains the private key, the certificate and " +
@@ -1204,6 +1260,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
     /// <param name="password">The password that protects the PFX.</param>
     /// <param name="friendlyName">The PFX's friendly name; empty for none.</param>
     /// <param name="includeRoot">Whether the root CA certificate is included.</param>
+    /// <param name="includeCrossSigned">Whether the optional cross-signed copy of an intermediate is included.</param>
     /// <param name="compatibility">The PFX encryption.</param>
     /// <param name="folder">The folder the files are written in.</param>
     /// <param name="writePem">Whether PEM files are also written.</param>
@@ -1214,7 +1271,7 @@ public sealed partial class VerifyViewModel : ViewModelBase
     /// is no longer in the inputs.
     /// </exception>
     internal static ExportResult Export(InputSnapshot snapshot, ITrustStore trustStore, string password, string friendlyName,
-        bool includeRoot, PfxCompatibility compatibility, string folder, bool writePem, DateTime? localTime = null)
+        bool includeRoot, bool includeCrossSigned, PfxCompatibility compatibility, string folder, bool writePem, DateTime? localTime = null)
     {
         using var parsed = InputParser.Parse(snapshot.Certificate, snapshot.Chain, snapshot.Key, snapshot.Passphrase);
         if (parsed.PrivateKey is null)
@@ -1235,7 +1292,13 @@ public sealed partial class VerifyViewModel : ViewModelBase
         }
 
         // The chain's intermediates, then a supplied cross-signed copy of its root (for clients without that root).
-        var issuers = analysis.IssuerCertificates(includeRoot);
+        if (includeCrossSigned && analysis.OptionalCrossSignedPath is null)
+        {
+            // E.g. the trusted roots or Mozilla's list changed since the analysis shown.
+            throw new InvalidOperationException("The cross-signed certificate chosen for the export no longer applies. Analyze the certificates again.");
+        }
+
+        var issuers = analysis.IssuerCertificates(includeRoot, includeCrossSigned);
         var chain = analysis.Resolve(issuers, parsed.Certificates);
         if (chain.Count != issuers.Count)
         {
