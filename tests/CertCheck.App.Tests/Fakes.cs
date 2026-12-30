@@ -252,23 +252,6 @@ public sealed class SilentServer : IDisposable
     }
 }
 
-/// <summary>Finds a loopback address and port that nothing listens on.</summary>
-public static class ClosedPort
-{
-    /// <summary>
-    /// Returns a loopback target whose port a listener has just given up, so connecting to it is refused.
-    /// </summary>
-    /// <returns>The target as <c>127.0.0.1:port</c>.</returns>
-    public static string Target()
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return $"127.0.0.1:{port}";
-    }
-}
-
 /// <summary>
 /// A unique folder path under the system temporary folder, deleted with its contents on disposal. The folder itself is
 /// not created: the test or the code under test creates it.

@@ -503,10 +503,7 @@ public sealed class UiTests : IDisposable
             .Mx("example.test", 20, "mail2.example.test").A("mail2.example.test", "127.0.0.2")
             .Txt("example.test", "v=spf1 mx -all")
             .Txt("_dmarc.example.test", "v=DMARC1; p=reject; rua=mailto:dmarc@example.test"));
-        var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-        probe.Start();
-        var closed = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
+        var closed = ClosedPort.Next();
         var (window, vm) = Open();
         vm.SelectedNav = vm.NavItems.Single(n => n.Page == vm.Email);
         vm.Email.Domain = "example.test";

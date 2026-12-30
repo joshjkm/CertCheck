@@ -204,30 +204,39 @@ public class TlsScannerTests
     [Fact]
     public async Task ClosedPort_ThrowsFriendlyError()
     {
-        int port;
-        using (var probe = new TcpListener(IPAddress.Loopback, 0))
-        {
-            probe.Start();
-            port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        }
-
-        var ex = await Assert.ThrowsAsync<TlsScanException>(() => ScanAsync($"127.0.0.1:{port}"));
+        var ex = await Assert.ThrowsAsync<TlsScanException>(() => ScanAsync(ClosedPort.Target()));
 
         Assert.Contains("failed", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Verifies that the closed ports the tests use refuse connections and, on Windows, can't be taken by another test's
+    /// server on any loopback address. (Linux lets another socket bind the port, but refuses connections at once.)
+    /// </summary>
+    [Fact]
+    public async Task ClosedPort_StaysClosed()
+    {
+        var port = ClosedPort.Next();
+
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var address in new[] { "127.0.0.1", "127.0.0.2" })
+            {
+                using var other = new TcpListener(IPAddress.Parse(address), port);
+                Assert.Throws<SocketException>(other.Start);
+            }
+        }
+
+        using var client = new TcpClient();
+        var ex = await Assert.ThrowsAsync<SocketException>(() => client.ConnectAsync(IPAddress.Loopback, port, TestContext.Current.CancellationToken).AsTask());
+        Assert.Equal(SocketError.ConnectionRefused, ex.SocketErrorCode);
     }
 
     /// <summary>Verifies that scanning a closed port fails with the connect failed kind.</summary>
     [Fact]
     public async Task ScanAsync_ClosedPort_FailsWithConnectFailedKind()
     {
-        int port;
-        using (var probe = new TcpListener(IPAddress.Loopback, 0))
-        {
-            probe.Start();
-            port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        }
-
-        var ex = await Assert.ThrowsAsync<TlsScanException>(() => ScanAsync($"127.0.0.1:{port}"));
+        var ex = await Assert.ThrowsAsync<TlsScanException>(() => ScanAsync(ClosedPort.Target()));
 
         Assert.Equal(TlsFailureKind.ConnectFailed, ex.Kind);
     }

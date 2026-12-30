@@ -86,16 +86,6 @@ public sealed class EmailMailTlsTests : IDisposable
     /// </summary>
     private int ServeGood(int count = 1) => Serve(Enumerable.Range(0, count).Select(_ => (MxCert.Value, new SmtpScript())).ToArray());
 
-    /// <summary>Returns a port that nothing listens on, on any loopback address.</summary>
-    private static int ClosedPort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
-    }
-
     /// <summary>Returns whether this machine can bind to the IPv6 loopback address (::1).</summary>
     private static bool HasIpv6Loopback()
     {
@@ -346,7 +336,7 @@ public sealed class EmailMailTlsTests : IDisposable
         Zone.Mx("example.test", 10, "mail1.example.test").Mx("example.test", 20, "mail2.example.test")
             .A("mail1.example.test", "127.0.0.1").A("mail2.example.test", "127.0.0.2");
 
-        var report = await Check(ClosedPort(), mode: MtaStsMode.Enforce, timeout: TimeSpan.FromMilliseconds(500));
+        var report = await Check(ClosedPort.Next(), mode: MtaStsMode.Enforce, timeout: TimeSpan.FromMilliseconds(500));
 
         var mailTls = report.MailTls!;
         Assert.True(mailTls.PortBlocked);
@@ -458,7 +448,7 @@ public sealed class EmailMailTlsTests : IDisposable
             Zone.A("mail1.example.test", $"127.0.0.{i}");
         }
 
-        var report = await Check(ClosedPort(), timeout: TimeSpan.FromMilliseconds(500));
+        var report = await Check(ClosedPort.Next(), timeout: TimeSpan.FromMilliseconds(500));
 
         var mailTls = report.MailTls!;
         var mail1 = Assert.Single(mailTls.Hosts);
@@ -670,7 +660,7 @@ public sealed class EmailMailTlsTests : IDisposable
         Zone.Mx("example.test", 10, "mail1.example.test").Mx("example.test", 20, "mail2.example.test")
             .A("mail1.example.test", "127.0.0.1").A("mail2.example.test", "127.0.0.2");
 
-        var text = EmailChecker.ToText(await Check(ClosedPort(), timeout: TimeSpan.FromMilliseconds(500)));
+        var text = EmailChecker.ToText(await Check(ClosedPort.Next(), timeout: TimeSpan.FromMilliseconds(500)));
 
         var section = text[text.IndexOf("== Mail server TLS ==", StringComparison.Ordinal)..];
         var lines = section.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);

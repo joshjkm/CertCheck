@@ -827,10 +827,7 @@ public sealed class DaneTests
     [Fact]
     public async Task Email_Port25Blocked_LookupsStillReported_MatchingNot()
     {
-        var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var closed = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
+        var closed = ClosedPort.Next();
 
         var report = await CheckEmail(Network($"3 1 1 {Spki256(MxCert.Value)}").SignAll(), MxCert.Value, port: closed);
 

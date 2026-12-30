@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
 using CertCheck.App.Services;
 using CertCheck.App.ViewModels;
 using CertCheck.Core.Generation;
@@ -595,15 +593,8 @@ public sealed class ScanViewModelTests
     [Fact]
     public async Task UnreachableServer_ShowsError()
     {
-        int port;
-        using (var listener = new TcpListener(IPAddress.Loopback, 0))
-        {
-            listener.Start();
-            port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        }
-
         var vm = CreateViewModel();
-        vm.Target = $"127.0.0.1:{port}";
+        vm.Target = ClosedPort.Target();
         vm.ProbeProtocols = false;
 
         await vm.ScanCommand.ExecuteAsync(null);

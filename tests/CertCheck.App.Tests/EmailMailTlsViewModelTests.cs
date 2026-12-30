@@ -88,16 +88,6 @@ public sealed class EmailMailTlsViewModelTests : IDisposable
         }
     }
 
-    /// <summary>Returns a loopback port that a listener has just given up, so connecting to it is refused.</summary>
-    private static int ClosedPort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
-    }
-
     /// <summary>
     /// Adds DNS records for example.test that give only informational findings: one MX on 127.0.0.1, SPF and DMARC.
     /// </summary>
@@ -169,7 +159,7 @@ public sealed class EmailMailTlsViewModelTests : IDisposable
     public async Task Check_PortBlocked_ShowsNoteAndNoRows()
     {
         CleanDns();
-        var vm = NewViewModel(ClosedPort());
+        var vm = NewViewModel(ClosedPort.Next());
         vm.MailTlsTimeout = TimeSpan.FromMilliseconds(500);
 
         await vm.CheckCommand.ExecuteAsync(null);
@@ -344,7 +334,7 @@ public sealed class EmailMailTlsViewModelTests : IDisposable
         Zone.Mx("example.test", 10, "mail1.example.test").A("mail1.example.test", "127.0.0.1");
         var starttls = Start(MxCert.Value, new SmtpScript());
         var tls = Start(MxCert.Value, null);
-        var vm = NewViewModel(ClosedPort());
+        var vm = NewViewModel(ClosedPort.Next());
         vm.CheckSubmissionPorts = true;
         vm.SubmissionPort = starttls.Port;
         vm.SubmissionsPort = tls.Port;
@@ -373,7 +363,7 @@ public sealed class EmailMailTlsViewModelTests : IDisposable
         var vm = NewViewModel(relay.Port);
         vm.CheckSubmissionPorts = true;
         vm.SubmissionPort = starttls.Port;
-        vm.SubmissionsPort = ClosedPort();
+        vm.SubmissionsPort = ClosedPort.Next();
 
         await vm.CheckCommand.ExecuteAsync(null);
 
@@ -396,10 +386,10 @@ public sealed class EmailMailTlsViewModelTests : IDisposable
             .Mx("example.test", 20, "mail2.example.test").A("mail2.example.test", "127.0.0.2");
         // The submission server listens on 127.0.0.1 only, so mail2.example.test (127.0.0.2) has the port closed.
         var starttls = Start(MxCert.Value, new SmtpScript());
-        var vm = NewViewModel(ClosedPort());
+        var vm = NewViewModel(ClosedPort.Next());
         vm.CheckSubmissionPorts = true;
         vm.SubmissionPort = starttls.Port;
-        vm.SubmissionsPort = ClosedPort();
+        vm.SubmissionsPort = ClosedPort.Next();
 
         await vm.CheckCommand.ExecuteAsync(null);
 

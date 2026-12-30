@@ -48,16 +48,6 @@ public sealed class SubmissionTlsTests : IDisposable
         return server;
     }
 
-    /// <summary>Returns a port that nothing listens on.</summary>
-    private static int ClosedPort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
-    }
-
     /// <summary>
     /// Runs the e-mail check of example.test with port 25, submission (587) and submissions (465) on the given ports,
     /// checking the submission ports only when <paramref name="submission"/> is true.
@@ -88,7 +78,7 @@ public sealed class SubmissionTlsTests : IDisposable
         var starttls = Start(MxCert.Value, new SmtpScript());
         var tls = Start(MxCert.Value, null);
 
-        var report = await Check(ClosedPort(), starttls.Port, tls.Port);
+        var report = await Check(ClosedPort.Next(), starttls.Port, tls.Port);
 
         Assert.True(report.MailTls!.PortBlocked);
         var submission = Port(report, MailService.Submission);
@@ -131,7 +121,7 @@ public sealed class SubmissionTlsTests : IDisposable
     {
         var starttls = Start(MxCert.Value, new SmtpScript { Capabilities = ["PIPELINING", "AUTH PLAIN"] });
 
-        var report = await Check(ClosedPort(), starttls.Port, ClosedPort());
+        var report = await Check(ClosedPort.Next(), starttls.Port, ClosedPort.Next());
 
         var finding = Assert.Single(Port(report, MailService.Submission).Hosts[0].Findings, f => f.Code == FindingCode.MailTlsStartTlsNotOffered);
         Assert.Equal(Severity.Warning, finding.Severity);
@@ -150,7 +140,7 @@ public sealed class SubmissionTlsTests : IDisposable
             notBefore: DateTimeOffset.UtcNow.AddDays(-100), notAfter: DateTimeOffset.UtcNow.AddDays(-2));
         var tls = Start(expired, null);
 
-        var report = await Check(ClosedPort(), ClosedPort(), tls.Port);
+        var report = await Check(ClosedPort.Next(), ClosedPort.Next(), tls.Port);
 
         var finding = Assert.Single(Port(report, MailService.Submissions).Hosts[0].Findings, f => f.Code == FindingCode.Expired);
         Assert.Equal(Severity.Error, finding.Severity);
@@ -167,7 +157,7 @@ public sealed class SubmissionTlsTests : IDisposable
         var other = TestPki.Leaf(Pki.Intermediate, "smtp.example.test", rsa: false);
         var starttls = Start(other, new SmtpScript());
 
-        var report = await Check(ClosedPort(), starttls.Port, ClosedPort());
+        var report = await Check(ClosedPort.Next(), starttls.Port, ClosedPort.Next());
 
         var finding = Assert.Single(Port(report, MailService.Submission).Hosts[0].Findings, f => f.Code == FindingCode.HostnameMismatch);
         Assert.Equal(Severity.Warning, finding.Severity);
@@ -180,7 +170,7 @@ public sealed class SubmissionTlsTests : IDisposable
     [Fact]
     public async Task PortClosedEverywhere_IsInfoOnce()
     {
-        var report = await Check(ClosedPort(), ClosedPort(), ClosedPort());
+        var report = await Check(ClosedPort.Next(), ClosedPort.Next(), ClosedPort.Next());
 
         var submission = Port(report, MailService.Submission);
         Assert.True(submission.PortBlocked);
@@ -199,7 +189,7 @@ public sealed class SubmissionTlsTests : IDisposable
         _dns.Zone.Mx("example.test", 20, "mail2.example.test").A("mail2.example.test", "127.0.0.2");
         var starttls = Start(MxCert.Value, new SmtpScript());
 
-        var report = await Check(ClosedPort(), starttls.Port, ClosedPort());
+        var report = await Check(ClosedPort.Next(), starttls.Port, ClosedPort.Next());
 
         var submission = Port(report, MailService.Submission);
         Assert.False(submission.PortBlocked);
@@ -247,7 +237,7 @@ public sealed class SubmissionTlsTests : IDisposable
         try
         {
             var port = ((IPEndPoint)broken.LocalEndpoint).Port;
-            var report = await Check(ClosedPort(), port, ClosedPort());
+            var report = await Check(ClosedPort.Next(), port, ClosedPort.Next());
 
             var finding = Assert.Single(Port(report, MailService.Submission).Hosts[0].Findings);
             Assert.Equal((Severity.Warning, FindingCode.MailTlsHandshakeFailed), (finding.Severity, finding.Code));
@@ -281,7 +271,7 @@ public sealed class SubmissionTlsTests : IDisposable
 
         try
         {
-            var report = await Check(ClosedPort(), ClosedPort(), ((IPEndPoint)dropper.LocalEndpoint).Port);
+            var report = await Check(ClosedPort.Next(), ClosedPort.Next(), ((IPEndPoint)dropper.LocalEndpoint).Port);
 
             var host = Port(report, MailService.Submissions).Hosts[0];
             var finding = Assert.Single(host.Findings);
@@ -300,7 +290,7 @@ public sealed class SubmissionTlsTests : IDisposable
     {
         var starttls = Start(MxCert.Value, new SmtpScript());
 
-        var report = await Check(ClosedPort(), starttls.Port, ClosedPort(), submission: false);
+        var report = await Check(ClosedPort.Next(), starttls.Port, ClosedPort.Next(), submission: false);
 
         Assert.Empty(report.SubmissionTls);
         Assert.Empty(starttls.Smtp!.Commands);
