@@ -40,6 +40,11 @@ public interface IPlatformServices
     /// <summary>Opens a folder in the operating system's file manager.</summary>
     /// <param name="path">The folder to open.</param>
     void OpenFolder(string path);
+
+    /// <summary>Opens a link in the default browser.</summary>
+    /// <param name="uri">The link to open.</param>
+    /// <returns>true when the operating system accepted the link; otherwise, false.</returns>
+    Task<bool> OpenUriAsync(Uri uri);
 }
 
 /// <summary>

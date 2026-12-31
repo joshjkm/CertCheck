@@ -64,6 +64,15 @@ public sealed class AppSettings
     /// </summary>
     public List<string> RecentDnsServers { get; set => field = WithoutNulls(value); } = [];
 
+    /// <summary>
+    /// Gets or sets a value indicating whether to check GitHub for a newer release at startup. Only changed by editing the
+    /// settings file.
+    /// </summary>
+    public bool CheckForUpdates { get; set; } = true;
+
+    /// <summary>Gets or sets the release the user chose to skip, e.g. <c>1.2.3</c>, or null.</summary>
+    public string? SkippedUpdateVersion { get; set; }
+
     /// <summary>Gets or sets the main window's bounds from the last session.</summary>
     public WindowPlacement? Window { get; set; }
 

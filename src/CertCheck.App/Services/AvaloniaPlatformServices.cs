@@ -123,6 +123,9 @@ public sealed class AvaloniaPlatformServices(Func<TopLevel?> topLevel) : IPlatfo
         }
     }
 
+    /// <inheritdoc />
+    public async Task<bool> OpenUriAsync(Uri uri) => topLevel()?.Launcher is { } launcher && await launcher.LaunchUriAsync(uri);
+
     /// <summary>
     /// Opens a folder in Explorer on Windows, with <c>open</c> on macOS and with <c>xdg-open</c> elsewhere. Best
     /// effort: does nothing when the folder does not exist or the file manager cannot be started.

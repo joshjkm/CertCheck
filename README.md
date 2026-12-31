@@ -111,6 +111,13 @@ check works offline; CertCheck also keeps `public_suffix_list.dat` (from
 startup in the background when missing or a week old. A download that isn't the list, or has far fewer rules than
 expected, never replaces the copy in use. Hover the engine box for its state.
 
+**Updates:** at startup, in the background, CertCheck asks GitHub for its latest release. When that is newer than the
+running version, a banner offers it: **Download** opens the archive for this platform in the browser, **Later** hides the
+banner until the next start, and **Skip this version** hides it until there is a newer release. CertCheck never downloads
+or installs an update itself, and pre-releases aren't offered. To update a portable copy and keep its settings, close
+CertCheck and copy the new files over the old ones. To turn the check off, close CertCheck and set `"CheckForUpdates": false`
+in the settings file. Hover the engine box for the outcome of the last check.
+
 ## Requirements
 
 * **.NET 10 SDK** to build (`global.json` pins the 10.0 SDK band).
@@ -440,8 +447,8 @@ there is no history.
 
 Every connection CertCheck makes resolves host names with its own DNS client: website scans, redirect checks (unless
 **Connect to** is used), MTA-STS policy downloads, AIA downloads, OCSP requests, CRL downloads, CAA lookups, DNSSEC
-checks, the monthly Mozilla root list update and the weekly CCADB and Public Suffix List downloads. The operating
-system's resolver and DNS cache are not used.
+checks, the monthly Mozilla root list update, the weekly CCADB and Public Suffix List downloads and the check for a newer
+release. The operating system's resolver and DNS cache are not used.
 * With no DNS server chosen, the servers configured on this computer are queried (network adapters on Windows,
   `/etc/resolv.conf` elsewhere). The configuration is read again at most every 10 seconds, so connecting a VPN or
   changing networks takes effect without a restart. If a server fails, the next one is asked.

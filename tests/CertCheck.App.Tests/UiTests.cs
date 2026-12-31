@@ -14,6 +14,7 @@ using CertCheck.App.Views;
 using CertCheck.Core.Dns;
 using CertCheck.Core.Revocation;
 using CertCheck.Core.Tests.Infrastructure;
+using CertCheck.Core.Updates;
 
 namespace CertCheck.App.Tests;
 
@@ -722,6 +723,36 @@ public sealed class UiTests : IDisposable
         var unnamed = inputs.Where(c => string.IsNullOrWhiteSpace(Name(c)))
             .Select(c => $"{c.GetType().Name} {c.Name} on {c.FindLogicalAncestorOfType<UserControl>()?.GetType().Name}: {(c as TextBox)?.PlaceholderText}");
         Assert.Empty(unnamed);
+        _sink.AssertClean();
+    }
+
+    /// <summary>
+    /// Verifies that a newer release shows a banner above the page, which goes away with Later, in both themes.
+    /// </summary>
+    [AvaloniaFact]
+    public void NewerRelease_ShowsABannerAboveThePage()
+    {
+        foreach (var theme in new[] { "Light", "Dark" })
+        {
+            var (window, vm) = Open(theme);
+            window.Width = window.MinWidth;
+            Pump();
+            var page = window.GetVisualDescendants().OfType<VerifyView>().Single();
+            var top = page.TranslatePoint(default, window)!.Value.Y;
+
+            const string releases = "https://github.com/joshjkm/CertCheck/releases/";
+            vm.ShowUpdate(new AvailableUpdate("99.0.0", new Uri(releases + "tag/v99.0.0"),
+                new Uri(releases + "download/v99.0.0/CertCheck-99.0.0-win-x64.zip")), "CertCheck 99.0.0 is available");
+            Capture(window, $"update-{theme.ToLowerInvariant()}");
+            Assert.True(page.TranslatePoint(default, window)!.Value.Y > top);
+            Assert.Contains("CertCheck 99.0.0 is available", vm.OpenSslDetail);
+
+            vm.Update.LaterCommand.Execute(null);
+            Pump();
+            Assert.Equal(top, page.TranslatePoint(default, window)!.Value.Y);
+            window.Close();
+        }
+
         _sink.AssertClean();
     }
 

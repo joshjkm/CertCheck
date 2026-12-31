@@ -64,6 +64,23 @@ public sealed class FakePlatformServices : IPlatformServices
     /// <summary>Adds the folder to <see cref="OpenedFolders"/> instead of opening it.</summary>
     /// <param name="path">The folder to open.</param>
     public void OpenFolder(string path) => OpenedFolders.Add(path);
+
+    /// <summary>Gets the links passed to <see cref="OpenUriAsync"/>, in order.</summary>
+    public List<Uri> OpenedUris { get; } = [];
+
+    /// <summary>Adds the link to <see cref="OpenedUris"/> instead of opening it.</summary>
+    /// <param name="uri">The link to open.</param>
+    /// <returns>true, or a failed task when <see cref="Failure"/> is set.</returns>
+    public Task<bool> OpenUriAsync(Uri uri)
+    {
+        if (Failure is not null)
+        {
+            return Task.FromException<bool>(Failure);
+        }
+
+        OpenedUris.Add(uri);
+        return Task.FromResult(true);
+    }
 }
 
 /// <summary>

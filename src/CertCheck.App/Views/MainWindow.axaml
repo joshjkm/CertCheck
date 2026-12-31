@@ -11,9 +11,9 @@
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource AppBackgroundBrush}">
 
-  <Grid ColumnDefinitions="244,*">
+  <Grid ColumnDefinitions="244,*" RowDefinitions="Auto,*">
     <!-- ===== Sidebar ===== -->
-    <Border Background="{StaticResource SidebarBrush}">
+    <Border Grid.RowSpan="2" Background="{StaticResource SidebarBrush}">
       <DockPanel Margin="14,20,14,16">
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="11" Margin="6,0,0,28">
           <Border Width="38" Height="38" CornerRadius="10">
@@ -84,8 +84,31 @@
       </DockPanel>
     </Border>
 
+    <!-- ===== Newer release ===== -->
+    <Border Grid.Column="1" Classes="sevPanel info" Margin="24,16,24,0" Padding="14,10" DataContext="{Binding Update}"
+            IsVisible="{Binding IsVisible}" AutomationProperties.LiveSetting="Polite">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <PathIcon Classes="sev info" Width="18" Height="18" Margin="0,0,12,0" VerticalAlignment="Center" />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock Classes="h3" Text="{Binding Title}" />
+          <SelectableTextBlock Classes="body" Text="{Binding Message}" TextWrapping="Wrap" />
+        </StackPanel>
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" Margin="14,0,0,0" VerticalAlignment="Center">
+          <Button Classes="subtle" Content="Release notes" Command="{Binding OpenReleaseNotesCommand}" />
+          <Button Classes="subtle" Content="Skip this version" Command="{Binding SkipCommand}" />
+          <Button Classes="subtle" Content="Later" Command="{Binding LaterCommand}" />
+          <Button Classes="accent" Command="{Binding DownloadCommand}">
+            <StackPanel Orientation="Horizontal" Spacing="7">
+              <PathIcon Data="{StaticResource IconDownload}" />
+              <TextBlock Text="{Binding DownloadText}" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+      </Grid>
+    </Border>
+
     <!-- ===== Pages (kept alive so inputs and scroll positions survive navigation) ===== -->
-    <Grid Grid.Column="1">
+    <Grid Grid.Column="1" Grid.Row="1">
       <Panel IsVisible="{Binding IsVerifyPage}">
         <views:VerifyView DataContext="{Binding Verify}" />
       </Panel>

@@ -6,6 +6,7 @@ using CertCheck.Core.Analysis;
 using CertCheck.Core.Dns;
 using CertCheck.Core.Dns.Dnssec;
 using CertCheck.Core.Revocation;
+using CertCheck.Core.Updates;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace CertCheck.App.ViewModels;
@@ -57,6 +58,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         Func<PublicSuffixList?>? publicSuffixes = null)
     {
         _settings = settings;
+        Update = new UpdateViewModel(platform, settings);
         Verify = new VerifyViewModel(platform, settings, trustStore, downloader, revocationTransport);
         Scan = new ScanViewModel(platform, settings, trustStore, downloader, revocationTransport);
         if (caaIdentifiers is not null)
@@ -143,6 +145,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         _theme = settings.Settings.Theme;
     }
 
+    /// <summary>Gets the banner that offers a newer release.</summary>
+    public UpdateViewModel Update { get; }
     /// <summary>Gets the Verify &amp; Build PFX page.</summary>
     public VerifyViewModel Verify { get; }
     /// <summary>Gets the Scan Website page.</summary>
@@ -206,10 +210,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     /// <summary>
     /// Gets the tooltip of the engine box: the OpenSSL library, then the state of Mozilla's root list, CCADB's CAA
-    /// identifiers and the Public Suffix List.
+    /// identifiers and the Public Suffix List, and the check for a newer release.
     /// </summary>
     public string OpenSslDetail => string.Join("\n\n",
-        new[] { _openSslDetail, PublicRootsDetail, CaaIdentifiersDetail, PublicSuffixesDetail }.Where(t => !string.IsNullOrEmpty(t)));
+        new[] { _openSslDetail, PublicRootsDetail, CaaIdentifiersDetail, PublicSuffixesDetail, UpdateDetail }.Where(t => !string.IsNullOrEmpty(t)));
 
     /// <summary>
     /// Gets or sets the short line under the OpenSSL version, e.g. "Mozilla roots of 2026-11-05"; null while there is
@@ -232,6 +236,25 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(OpenSslDetail))]
     private string? _publicSuffixesDetail;
+
+    /// <summary>Gets or sets the outcome of the check for a newer release, for the engine box tooltip.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(OpenSslDetail))]
+    private string? _updateDetail;
+
+    /// <summary>
+    /// Shows the outcome of the check for a newer release in the engine box tooltip, and offers the release if there is one.
+    /// </summary>
+    /// <param name="update">The newer release, or null when there is none or the check failed.</param>
+    /// <param name="message">The outcome of the check.</param>
+    public void ShowUpdate(AvailableUpdate? update, string message)
+    {
+        UpdateDetail = message;
+        if (update is not null)
+        {
+            Update.Show(update);
+        }
+    }
 
     /// <summary>Shows the state of the Public Suffix List in the engine box tooltip.</summary>
     /// <param name="message">What loading or updating the list did; it names the list in use.</param>
